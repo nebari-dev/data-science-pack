@@ -17,7 +17,7 @@ jupyter_client = "*"
 jupyter_console = "*"
 jupyterhub = "==5.5.0"
 nbconvert = "*"
-notebook = "==7.6.5"
+notebook = "==7.6.6"
 nbval = "*"
 
 # jupyterlab extensions
