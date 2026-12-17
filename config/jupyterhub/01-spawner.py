@@ -1226,12 +1226,16 @@ async def _setup_nss_wrapper(spawner, username, groups):
 
     Sets LD_PRELOAD and the NSS_WRAPPER_* paths so getpwuid/getgrgid resolve
     against the generated /tmp/passwd and /tmp/group.
-    Adds a postStart lifecycle hook that:
-    - writes /tmp/passwd and /tmp/group using printf (safe for special chars in username)
-    - when shared PVC is enabled: symlinks ~/shared → PVC mount prefix
-    - when shared PVC is disabled: creates local ~/shared/<group> dirs so
-      users can see their group directories (not cross-user shared, but visible)
-    Merges into existing lifecycle_hooks to avoid overwriting hooks set elsewhere.
+    The postStart hook writes both files with printf and preserves other
+    lifecycle hooks.
+
+    For users with a shared mount, the hook moves any local file or directory
+    at ~/shared to a unique ~/shared-local.XXXXXX/shared on the private home
+    volume before linking ~/shared to the mount prefix. If creating the backup
+    directory or moving the original fails, startup stops before linking.
+
+    With sharing disabled, the hook creates local ~/shared/<group> directories.
+    With no eligible groups, it only removes a stale ~/shared symlink.
     """
     log.info(
         "nss-wrapper: configuring for user %s (groups=%s, shared_storage=%s)",

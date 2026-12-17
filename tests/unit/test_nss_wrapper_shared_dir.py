@@ -122,7 +122,7 @@ def test_failed_backup_leaves_local_directory_intact(tmp_path, failure):
     result = _run_poststart(tmp_path, fail=failure)
 
     assert result.returncode != 0
-    assert "shared" in result.stderr
+    assert "Refusing to replace" in result.stderr
     assert not shared.is_symlink()
     assert (shared / "private.txt").read_text() == "local only"
     assert not list(shared.parent.glob("shared-local.*"))
