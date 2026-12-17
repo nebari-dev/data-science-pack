@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import posixpath
+import shlex
 import string
 import urllib.error
 import urllib.request
@@ -1285,46 +1286,27 @@ async def _setup_nss_wrapper(spawner, username, groups):
         '--force || true; }'
     )
 
-    # Group membership changes between spawns (gain, lose, swap) are a
-    # normal operational scenario. The home PVC persists, so the shape
-    # `~/shared` took on the LAST spawn is still there at the start of
-    # THIS spawn. We must reconcile WITHOUT touching user data: the
-    # only thing safe to delete unconditionally is a symlink, because
-    # the actual data it points at lives elsewhere (either on the RWX
-    # shared PVC mounted at /shared, or — in the chart's RWO-only
-    # fallback — in per-group dirs that the spawner mkdir-ed but never
-    # wiped). Real directories at ~/shared may hold user files; never
-    # blow them away.
-    #
-    #   groups + shared_storage_enabled: chart wants a symlink to /shared.
-    #     A prior real-dir at ~/shared (e.g. from an earlier
-    #     shared_storage=false spawn) would block `ln -sfn`. The dir's
-    #     contents are stale local placeholders — the live data is at
-    #     /shared/<group>. Safe to wipe the dir AND any prior symlink.
-    #
-    #   groups + !shared_storage_enabled: per-group local dirs live IN
-    #     the home PVC at ~/shared/<group>. Users may have written to
-    #     them. Preserve everything; just remove any pre-existing
-    #     symlink (left over from a shared_storage=true era) so the
-    #     subsequent `mkdir -p ~/shared` doesn't follow a dangling link.
-    #
-    #   no groups: the original failure mode — user lost group
-    #     membership, prior symlink to /shared dangles, `mkdir -p`
-    #     followed it and errored with "File exists" exit 1, kubelet
-    #     killed the container, CrashLoop. Fix: remove the symlink and
-    #     create nothing. Preserve any real dir (may hold the user's
-    #     last-known-good data from a previous shared_storage=false
-    #     spawn) so re-joining a group later sees it.
+    # The home PVC persists across spawns. A previous spawn with sharing
+    # disabled may have created real group directories full of private files.
+    # Only discard symlinks, including dangling ones after group access ends.
     REMOVE_SYMLINK_ONLY = (
         "[ -L /home/jovyan/shared ] && rm /home/jovyan/shared; true"
     )
     if groups and shared_storage_enabled:
         log.debug("nss-wrapper: symlinking ~/shared → %s (PVC-backed)", shared_storage_mount_prefix)
-        # rm -rf is safe here: ~/shared is either a symlink (deletes
-        # only the link), an empty placeholder dir (no data), or stale
-        # per-group dirs whose live data is at /shared/<group>.
-        nss_cmds.append("rm -rf /home/jovyan/shared")
-        nss_cmds.append(f"ln -sfn {shared_storage_mount_prefix} /home/jovyan/shared")
+        # Keep conflicting files or directories on the same home PVC. A
+        # unique private parent avoids clobbering backups from earlier toggles.
+        nss_cmds.append(
+            """if [ ! -L /home/jovyan/shared ] && [ -e /home/jovyan/shared ]; then
+                if ! backup=$(mktemp -d /home/jovyan/shared-local.XXXXXX) ||
+                   ! mv /home/jovyan/shared "$backup/"; then
+                    [ -z "$backup" ] || rmdir "$backup"
+                    echo "Cannot preserve local ~/shared. Refusing to replace it." >&2
+                    exit 1
+                fi
+            fi"""
+        )
+        nss_cmds.append(f"ln -sfn {shlex.quote(shared_storage_mount_prefix)} /home/jovyan/shared")
     elif groups:
         log.debug("nss-wrapper: creating local ~/shared/<group> dirs (no PVC): %s", groups)
         nss_cmds.append(REMOVE_SYMLINK_ONLY)

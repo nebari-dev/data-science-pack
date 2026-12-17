@@ -1,54 +1,24 @@
-"""Tests for the `~/shared` lifecycle in `_setup_nss_wrapper`.
+"""Exercise the postStart hook across spawns that reuse one home volume.
 
-Group membership changes between spawns are a normal operational scenario:
-admins add/remove users from KC groups, users self-leave projects, etc.
-The home PVC is persistent across spawns, so whatever shape `~/shared`
-took on the LAST spawn is still there at the START of the next spawn.
-
-Three transitions matter:
-
-  1. user had groups (← `~/shared` is a symlink to `/shared`)
-     then user has no groups (`/shared` is NOT mounted)
-     → `mkdir -p /home/jovyan/shared` follows the symlink, the target
-       `/shared` doesn't exist as an accessible directory, mkdir errors
-       with "File exists" exit 1, postStart fails, kubelet kills the
-       container, CrashLoop.
-
-  2. user had no groups (`~/shared` is a real empty dir)
-     then user has groups (chart wants a symlink)
-     → `ln -sfn /shared /home/jovyan/shared` cannot replace an existing
-       directory; symlink creation fails silently and the user can't see
-       the shared mount.
-
-  3. shared-storage flipped off in chart values between spawns
-     → symlink still in PVC, target unmounted, same as case (1).
-
-The fix reconciles ~/shared per branch with data-safety in mind:
-
-  * groups + shared_storage: `rm -rf` then `ln -sfn` — safe because
-    real data is on the RWX PVC at /shared/<group>, ~/shared is only
-    ever a pointer.
-  * groups + no shared_storage (RWO fallback): symlink-only rm, then
-    `mkdir -p` for per-group dirs. The per-group dirs in the home PVC
-    MAY hold user files, so preserve them.
-  * no groups: symlink-only rm, no mkdir. Leaving ~/shared absent lets
-    the next groups-gained spawn's `ln -sfn` work cleanly.
-
-This module pins that contract.
+A local ~/shared can hold private files. Enabling shared storage must
+preserve them on the home volume. Losing group access or disabling shared
+storage must clear stale symlinks without following them.
 """
 
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import sys
 import types
+
+import pytest
+from conftest import FakeConfig, load_config_module
 
 # 01-spawner.py imports z2jh.get_config; stub it like the storage test does.
 _z2jh = types.ModuleType("z2jh")
 _z2jh.get_config = lambda key, default=None: default
 sys.modules.setdefault("z2jh", _z2jh)
-
-from conftest import FakeConfig, load_config_module  # noqa: E402
 
 
 class FakeSpawner:
@@ -81,79 +51,111 @@ def _poststart_cmd(spawner: FakeSpawner) -> str:
     return cmd_list[2]
 
 
-def test_no_groups_removes_dangling_symlink_without_destroying_real_dir():
-    """User lost group membership. Prior shared_storage=true spawn left a
-    symlink at ~/shared → /shared; /shared is no longer mounted, the
-    symlink dangles. The previous implementation ran `mkdir -p ~/shared`
-    which follows the symlink and errors with `File exists` exit 1,
-    crashing the container. Fix: symlink-only rm. Must NOT use `rm -rf`
-    here, because a real directory may hold user data from a prior
-    shared_storage=false spawn — preserve it for the next groups-gained
-    spawn."""
-    mod = _load_spawner_module(shared_storage_enabled=True)
+def _run_poststart(tmp_path, *, enabled=True, groups=("data",), fail=None):
+    """Run the generated hook with a private home and a separate fake mount."""
+    mod = _load_spawner_module(shared_storage_enabled=enabled)
+    mod.shared_storage_mount_prefix = str(tmp_path / "mount")
     spawner = FakeSpawner()
-    asyncio.run(mod._setup_nss_wrapper(spawner, "alice@example.test", groups=[]))
+    asyncio.run(mod._setup_nss_wrapper(spawner, "alice@example.test", groups=groups))
 
-    cmd = _poststart_cmd(spawner)
-    assert "[ -L /home/jovyan/shared ]" in cmd and "rm /home/jovyan/shared" in cmd, (
-        f"no-groups branch must symlink-test then rm to clear a "
-        f"dangling pointer; got: {cmd!r}"
+    # Confine the hook's writes to tmp_path and skip the VS Code installer.
+    (tmp_path / "home").mkdir(exist_ok=True)
+    cmd = _poststart_cmd(spawner).replace("/home/jovyan", "./home")
+    cmd = cmd.replace("/tmp/passwd", "./passwd").replace("/tmp/group", "./group")
+    setup = "timeout() { return 1; }\n"
+    if fail:
+        setup += f"{fail}() {{ return 1; }}\n"
+    return subprocess.run(
+        ["/bin/sh", "-c", setup + cmd],
+        cwd=tmp_path,
+        check=fail is None,
+        capture_output=True,
+        text=True,
     )
-    assert "rm -rf /home/jovyan/shared" not in cmd, (
-        f"no-groups branch must NOT `rm -rf` — would wipe a real dir "
-        f"holding user data from a prior shared_storage=false spawn; "
-        f"got: {cmd!r}"
-    )
-    assert "mkdir -p /home/jovyan/shared" not in cmd, (
-        f"no-groups branch must not recreate ~/shared — leaving nothing "
-        f"lets the next groups-gained spawn's `ln -sfn` create a clean "
-        f"symlink with no dance; got: {cmd!r}"
-    )
 
 
-def test_groups_with_shared_storage_wipes_prior_state_then_symlinks():
-    """User has groups + chart has shared_storage. ~/shared must be a
-    symlink to /shared. Any prior state (symlink, empty placeholder, or
-    stale per-group dirs from a previous shared_storage=false spawn) is
-    safe to wipe — the live data lives at /shared/<group> on the RWX
-    PVC, not in the home PVC. `ln -sfn` cannot replace a directory, so
-    `rm -rf` first."""
-    mod = _load_spawner_module(shared_storage_enabled=True)
-    spawner = FakeSpawner()
-    asyncio.run(mod._setup_nss_wrapper(
-        spawner, "alice@example.test", groups=["data"],
-    ))
+def test_enabling_shared_storage_preserves_private_files_across_spawns(tmp_path):
+    _run_poststart(tmp_path, enabled=False)
+    home = tmp_path / "home"
+    shared = home / "shared"
+    private = shared / "data" / "private.txt"
+    private.write_text("local only")
+    mount = tmp_path / "mount"
+    (mount / "data").mkdir(parents=True)
+    (mount / "data" / "public.txt").write_text("shared")
 
-    cmd = _poststart_cmd(spawner)
-    assert "rm -rf /home/jovyan/shared" in cmd
-    assert "ln -sfn /shared /home/jovyan/shared" in cmd
-    assert cmd.index("rm -rf /home/jovyan/shared") < cmd.index(
-        "ln -sfn /shared /home/jovyan/shared"
-    ), f"rm must come before ln so the symlink can be created; got: {cmd!r}"
+    for _ in range(2):
+        _run_poststart(tmp_path)
+        assert shared.is_symlink() and shared.resolve() == mount
+        assert (shared / "data" / "public.txt").read_text() == "shared"
+        assert not list(mount.rglob("private.txt"))
+        backups = list(home.glob("shared-local.*"))
+        assert len(backups) == 1
+        backup = backups[0]
+        assert backup.stat().st_mode & 0o077 == 0
+        assert (backup / "shared" / "data" / "private.txt").read_text() == "local only"
 
 
-def test_groups_without_shared_storage_preserves_user_data_in_per_group_dirs():
-    """RWO-only fallback: groups present, no shared PVC. The chart
-    creates ~/shared/<group> as REAL DIRECTORIES inside the home PVC
-    and users may have written files into them across past spawns.
-    Must NOT `rm -rf` ~/shared (would wipe user data). Just clear a
-    pre-existing symlink (left by a prior shared_storage=true era) so
-    the subsequent mkdir doesn't follow it."""
-    mod = _load_spawner_module(shared_storage_enabled=False)
-    spawner = FakeSpawner()
-    asyncio.run(mod._setup_nss_wrapper(
-        spawner, "alice@example.test", groups=["data", "ml"],
-    ))
+def test_repeated_transitions_preserve_each_local_copy(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    # A user may have created a regular file at ~/shared before the first mount.
+    (home / "shared").write_text("first")
+    _run_poststart(tmp_path)
+    (first,) = home.glob("shared-local.*/shared")
 
-    cmd = _poststart_cmd(spawner)
-    assert "rm -rf /home/jovyan/shared" not in cmd, (
-        f"RWO fallback must preserve user data in ~/shared/<group>; "
-        f"got: {cmd!r}"
-    )
-    assert "[ -L /home/jovyan/shared ]" in cmd and "rm /home/jovyan/shared" in cmd
-    assert "mkdir -p /home/jovyan/shared" in cmd
-    assert "mkdir -p /home/jovyan/shared/data" in cmd
-    assert "mkdir -p /home/jovyan/shared/ml" in cmd
+    _run_poststart(tmp_path, enabled=False)
+    (home / "shared" / "data" / "private.txt").write_text("second")
+    _run_poststart(tmp_path)
+
+    (second,) = home.glob("shared-local.*/shared/data/private.txt")
+    assert first.read_text() == "first"
+    assert second.read_text() == "second"
+
+
+@pytest.mark.parametrize("failure", ["mktemp", "mv"])
+def test_failed_backup_leaves_local_directory_intact(tmp_path, failure):
+    shared = tmp_path / "home" / "shared"
+    shared.mkdir(parents=True)
+    (shared / "private.txt").write_text("local only")
+
+    result = _run_poststart(tmp_path, fail=failure)
+
+    assert result.returncode != 0
+    assert "shared" in result.stderr
+    assert not shared.is_symlink()
+    assert (shared / "private.txt").read_text() == "local only"
+    assert not list(shared.parent.glob("shared-local.*"))
+
+
+def test_no_groups_clears_dangling_symlink_and_preserves_real_directory(tmp_path):
+    shared = tmp_path / "home" / "shared"
+    shared.parent.mkdir()
+    shared.symlink_to(tmp_path / "missing")
+    _run_poststart(tmp_path, groups=[])
+    assert not shared.is_symlink() and not shared.exists()
+
+    shared.mkdir()
+    (shared / "private.txt").touch()
+    _run_poststart(tmp_path, groups=[])
+    assert (shared / "private.txt").is_file()
+
+
+def test_disabling_shared_storage_creates_only_local_group_dirs(tmp_path):
+    shared = tmp_path / "home" / "shared"
+    mount = tmp_path / "mount"
+    mount.mkdir()
+    _run_poststart(tmp_path)
+    assert shared.is_symlink()
+
+    _run_poststart(tmp_path, enabled=False, groups=["data", "ml"])
+    assert not shared.is_symlink()
+    assert (shared / "data").is_dir() and (shared / "ml").is_dir()
+    assert not list(mount.iterdir())
+
+    (shared / "data" / "private.txt").touch()
+    _run_poststart(tmp_path, enabled=False)
+    assert (shared / "data" / "private.txt").is_file()
 
 
 def test_poststart_installs_activity_reporter_extension_nonfatally():
