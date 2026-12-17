@@ -7,6 +7,17 @@ Per-group shared directories (`/shared/<group>` by default) are mounted into
 every user pod. This requires a `ReadWriteMany` (RWX) `StorageClass` on the
 cluster.
 
+## What happens to an existing `~/shared` folder?
+
+When your server starts with a shared mount, it links `~/shared` to the
+mount. If you already have a local file or directory there, the server
+first moves it to `~/shared-local.XXXXXX/shared` on your private home
+volume. Each backup gets a unique suffix in place of `XXXXXX`.
+
+Your files stay private. Copy only the files you want to share into the
+appropriate group directory under `~/shared`. If the server cannot move
+the original, startup stops and leaves it in place.
+
 ## On NIC-managed clusters
 
 Use [Longhorn](https://longhorn.io/), installed by NIC's storage layer:
