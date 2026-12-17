@@ -75,6 +75,7 @@ def _run_poststart(tmp_path, *, enabled=True, groups=("data",), fail=None):
 
 
 def test_enabling_shared_storage_preserves_private_files_across_spawns(tmp_path):
+    """The user's only copy of a private file may be in ~/shared."""
     _run_poststart(tmp_path, enabled=False)
     home = tmp_path / "home"
     shared = home / "shared"
@@ -97,6 +98,7 @@ def test_enabling_shared_storage_preserves_private_files_across_spawns(tmp_path)
 
 
 def test_repeated_transitions_preserve_each_local_copy(tmp_path):
+    """New work saved while sharing is off needs its own backup."""
     home = tmp_path / "home"
     home.mkdir()
     # A user may have created a regular file at ~/shared before the first mount.
@@ -115,6 +117,7 @@ def test_repeated_transitions_preserve_each_local_copy(tmp_path):
 
 @pytest.mark.parametrize("failure", ["mktemp", "mv"])
 def test_failed_backup_leaves_local_directory_intact(tmp_path, failure):
+    """Stop before linking if the original files cannot be preserved."""
     shared = tmp_path / "home" / "shared"
     shared.mkdir(parents=True)
     (shared / "private.txt").write_text("local only")
@@ -129,6 +132,7 @@ def test_failed_backup_leaves_local_directory_intact(tmp_path, failure):
 
 
 def test_no_groups_clears_dangling_symlink_and_preserves_real_directory(tmp_path):
+    """A dangling link can make mkdir -p fail and trap the pod in a restart loop."""
     shared = tmp_path / "home" / "shared"
     shared.parent.mkdir()
     shared.symlink_to(tmp_path / "missing")
@@ -142,6 +146,7 @@ def test_no_groups_clears_dangling_symlink_and_preserves_real_directory(tmp_path
 
 
 def test_disabling_shared_storage_creates_only_local_group_dirs(tmp_path):
+    """Following the old link would create private folders on the group share."""
     shared = tmp_path / "home" / "shared"
     mount = tmp_path / "mount"
     mount.mkdir()
