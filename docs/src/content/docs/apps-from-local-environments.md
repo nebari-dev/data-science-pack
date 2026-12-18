@@ -8,7 +8,7 @@ and have it run in a local Nebi environment you built yourself in JupyterLab.
 
 This page is for clusters where your administrator has set this up. If the **Software
 Environment** list in the Deploy App form shows environments with names like
-`team/project` instead of folder paths, your cluster uses a shared Nebi server and this
+project names instead of folder paths, your cluster uses a shared Nebi server and this
 page does not apply.
 
 ## 1. Build the environment in JupyterLab
@@ -20,15 +20,16 @@ environment:
 mkdir ~/sales-dashboard && cd ~/sales-dashboard
 pixi init
 pixi add panel bokeh-root-cmd
-nebi init
+nebi project create sales-dashboard --adopt . --description "First version"
 ```
 
 - `pixi init` and `pixi add` create `pixi.toml` and `pixi.lock`, the two files that
   describe the environment.
-- `nebi init` registers the folder with Nebi, which is how the Deploy App form finds it.
-- Check that it is there with `nebi workspace ls`.
+- `nebi project create --adopt .` makes the folder a Nebi project, which is how the Deploy
+  App form finds it.
+- Check that it is there with `nebi project list`.
 
-![A JupyterLab terminal in the sales-dashboard folder, where nebi workspace ls lists the sales-dashboard workspace and its path, /home/jovyan/sales-dashboard](../../assets/apps-from-local-environments/terminal.png)
+![A JupyterLab terminal in the sales-dashboard folder, where Nebi lists the sales-dashboard project and its path, /home/jovyan/sales-dashboard. The screenshot predates Nebi's rework: the command is now nebi project list](../../assets/apps-from-local-environments/terminal.png)
 
 The app runs entirely in this environment, so it must contain everything the app imports
 **and** the framework you deploy it with. For a Panel app that is `panel` and
@@ -94,7 +95,7 @@ two files every time it starts.
 | What you see | What to do |
 |---|---|
 | The Software Environment list is empty | Start your JupyterLab, wait for it to open, then open the Deploy App form again. You need to have run JupyterLab at least once, and to have created an environment there. |
-| A new environment is missing from the list | Check `nebi workspace ls` in a JupyterLab terminal. Only environments that are fully set up are listed, and only those inside your home or created in the Nebi tile. |
+| A new environment is missing from the list | Check `nebi project list` in a JupyterLab terminal. Only projects inside your home or created in the Nebi tile are listed. |
 | The app starts but fails on a missing package or framework | Add the package to the environment in JupyterLab, then restart the app. |
 
 For administrators: setting this up is covered in

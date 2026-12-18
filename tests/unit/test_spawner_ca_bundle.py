@@ -162,9 +162,10 @@ def test_pre_spawn_hook_applies_trust_bundle_when_enabled():
     assert spawner.environment["REQUESTS_CA_BUNDLE"] == MERGED
 
 
-# --- nebi-pull init container CA wiring -------------------------------------
-# When a Nebi workspace is selected, _nebi_pre_spawn_hook adds a `nebi-pull`
-# init container that runs `nebi pull` + `pixi install` over HTTPS. Behind the
+# --- nebi-import init container CA wiring -----------------------------------
+# When a Nebi server project is selected, _nebi_pre_spawn_hook adds a
+# `nebi-import` init container that runs `nebi import` + `pixi install` over
+# HTTPS. Behind the
 # inspecting proxy that egress also needs the merged bundle, so the CA env vars
 # and ca-merged mount must be injected when the trust bundle is enabled.
 
@@ -187,21 +188,22 @@ class _NebiUser:
 def _nebi_spawner():
     spawner = FakeSpawner()
     spawner.user = _NebiUser()
-    spawner.user_options = {"conda_env": "team/myenv"}
+    spawner.user_options = {"conda_env": "myenv"}
     spawner.lifecycle_hooks = None
+    spawner.hub = types.SimpleNamespace(api_url="http://hub:8081/hub/api")
+    spawner.api_token = "server-token"
     return spawner
 
 
-def test_nebi_pull_gets_ca_bundle_when_trust_enabled(monkeypatch):
+def test_nebi_import_gets_ca_bundle_when_trust_enabled(monkeypatch):
     mod = _load({**_NEBI_CONFIG, "custom.trust-bundle-enabled": True})
-    monkeypatch.setattr(mod, "get_nebi_jwt", lambda *a, **k: "fake-jwt")
     monkeypatch.setenv("JUPYTERHUB_OIDC_CLIENT_SECRET", "secret")
     spawner = _nebi_spawner()
 
-    asyncio.run(mod._nebi_pre_spawn_hook(spawner))
+    mod._nebi_pre_spawn_hook(spawner)
 
-    nebi_pull = next(c for c in spawner.init_containers if c["name"] == "nebi-pull")
-    env = {e["name"]: e["value"] for e in nebi_pull["env"]}
+    nebi_import = next(c for c in spawner.init_containers if c["name"] == "nebi-import")
+    env = {e["name"]: e["value"] for e in nebi_import["env"]}
     for var in (
         "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
         "CURL_CA_BUNDLE", "GIT_SSL_CAINFO",
@@ -209,28 +211,26 @@ def test_nebi_pull_gets_ca_bundle_when_trust_enabled(monkeypatch):
         assert env[var] == MERGED
     assert any(
         m["name"] == "ca-merged" and m["mountPath"] == "/etc/ssl/certs-extra"
-        for m in nebi_pull["volumeMounts"]
+        for m in nebi_import["volumeMounts"]
     )
 
 
-def test_nebi_pull_no_ca_bundle_when_trust_disabled(monkeypatch):
+def test_nebi_import_no_ca_bundle_when_trust_disabled(monkeypatch):
     mod = _load(_NEBI_CONFIG)  # trust-bundle-enabled absent -> False
-    monkeypatch.setattr(mod, "get_nebi_jwt", lambda *a, **k: "fake-jwt")
     monkeypatch.setenv("JUPYTERHUB_OIDC_CLIENT_SECRET", "secret")
     spawner = _nebi_spawner()
 
-    asyncio.run(mod._nebi_pre_spawn_hook(spawner))
+    mod._nebi_pre_spawn_hook(spawner)
 
-    nebi_pull = next(c for c in spawner.init_containers if c["name"] == "nebi-pull")
-    env = {e["name"] for e in nebi_pull["env"]}
+    nebi_import = next(c for c in spawner.init_containers if c["name"] == "nebi-import")
+    env = {e["name"] for e in nebi_import["env"]}
     assert "REQUESTS_CA_BUNDLE" not in env
-    assert not any(m["name"] == "ca-merged" for m in nebi_pull["volumeMounts"])
+    assert not any(m["name"] == "ca-merged" for m in nebi_import["volumeMounts"])
 
 
-def test_pre_spawn_hook_orders_merge_ca_before_nebi_pull(monkeypatch):
-    """merge-ca-bundle must run before nebi-pull so the merged file exists."""
+def test_pre_spawn_hook_orders_merge_ca_before_nebi_import(monkeypatch):
+    """merge-ca-bundle must run before nebi-import so the merged file exists."""
     mod = _load({**_NEBI_CONFIG, "custom.trust-bundle-enabled": True})
-    monkeypatch.setattr(mod, "get_nebi_jwt", lambda *a, **k: "fake-jwt")
     monkeypatch.setenv("JUPYTERHUB_OIDC_CLIENT_SECRET", "secret")
     spawner = _nebi_spawner()
 
@@ -238,5 +238,5 @@ def test_pre_spawn_hook_orders_merge_ca_before_nebi_pull(monkeypatch):
 
     names = [c["name"] for c in spawner.init_containers]
     assert "merge-ca-bundle" in names
-    assert "nebi-pull" in names
-    assert names.index("merge-ca-bundle") < names.index("nebi-pull")
+    assert "nebi-import" in names
+    assert names.index("merge-ca-bundle") < names.index("nebi-import")

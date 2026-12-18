@@ -1,6 +1,7 @@
 {{- if and .Values.nebi.internalURL .Values.nebi.namespace }}
-# Allows the JupyterHub pod to reach the Nebi server for token exchange
-# at spawn time (pre_spawn_hook calls /api/v1/auth/session).
+# Allows the JupyterHub pod to reach the Nebi server: the jhub-apps
+# environment selector lists the server's projects as the user
+# (03-nebi-envs.py calls /api/v1/projects).
 # Kubernetes NetworkPolicy is additive — this rule is evaluated alongside
 # the JupyterHub subchart's default network policies.
 apiVersion: networking.k8s.io/v1

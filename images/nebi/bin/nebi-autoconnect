@@ -1,0 +1,53 @@
+#!/bin/sh
+# Connect this user's Nebi to the Nebi team server, as the user, with no
+# sign-in: the token comes from JupyterHub (nebi-server-token).
+#
+# Run when JupyterLab starts and before nebi-web does. It does nothing when
+# there is no server to connect to, or when Nebi already holds a connection
+# to it that is not marked expired: the token helper renews its token at the
+# next request. A connection the user made to another server is left alone:
+# only a missing connection, or an expired one to this server, is (re)made.
+#
+# Never fails its caller: without a connection Nebi still works locally, and
+# the user can connect from the Nebi tile.
+set -u
+
+url="${NEBARI_NEBI_SERVER_URL:-}"
+if [ -z "$url" ]; then
+    exit 0
+fi
+
+status=$(nebi server status --json 2>/dev/null) || status=""
+state=$(printf '%s' "$status" | python3 -c '
+import json, sys
+want = sys.argv[1].rstrip("/")
+try:
+    conn = json.load(sys.stdin).get("connection")
+except ValueError:
+    conn = None
+if not conn:
+    print("none")
+elif (conn.get("url") or "").rstrip("/") != want:
+    print("other")
+elif not conn.get("auth_expired"):
+    print("connected")
+else:
+    print("stale")
+' "$url" 2>/dev/null) || state="none"
+
+case "$state" in
+    connected)
+        exit 0
+        ;;
+    other)
+        echo "nebi-autoconnect: Nebi is connected to another server; leaving it" >&2
+        exit 0
+        ;;
+esac
+
+if nebi-server-token | nebi server connect "$url" --token-stdin >/dev/null; then
+    echo "nebi-autoconnect: connected to $url" >&2
+else
+    echo "nebi-autoconnect: could not connect to $url; connect from the Nebi tile" >&2
+fi
+exit 0

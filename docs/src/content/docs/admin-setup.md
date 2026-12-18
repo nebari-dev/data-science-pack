@@ -83,7 +83,7 @@ From that one value:
 | Nebi external URL | `https://<subdomains.nebi>.<base>` | `https://nebi.example.com` |
 | Keycloak token URL | `https://<keycloak.hostname>/realms/<realm>/…/token` | — |
 | Hub OIDC client ID | `jupyterhub-<release>-<chart>` | `jupyterhub-data-science-pack-nebari-data-science-pack` |
-| Nebi OIDC client ID | `nebi-<nebi.releaseName>-nebari-nebi-pack` | `nebi-nebi-pack-nebari-nebi-pack` |
+| Nebi OIDC client ID | `<nebi.namespace>-<nebi.releaseName>-nebari-nebi-pack-public` | `nebi-nebi-pack-nebari-nebi-pack-public` |
 
 :::caution[Derivation needs a dotted hostname]
 The base domain is `keycloak.hostname` with its first label stripped. A single-label value
@@ -152,9 +152,8 @@ Beyond the z2jh subchart's own objects:
 | Object | Template | Purpose |
 |---|---|---|
 | `NebariApp` | `nebariapp.yaml` | Routing, TLS, Keycloak client, landing-page card |
-| Hub config ConfigMap | `hub-config.yaml` | The four `jupyterhub_config.d/` Python files |
+| Hub config ConfigMap | `hub-config.yaml` | The `jupyterhub_config.d/` Python files |
 | Singleuser config ConfigMap | `singleuser-config.yaml` | Per-pod config mounted by the spawner |
-| Nebi config ConfigMap | `singleuser-nebi-config.yaml` | Admin-provisioned Nebi registries — only when customized |
 | Shared PVC (+ NFS server) | `shared-pvc.yaml`, `nfs-server.yaml` | Per-group shared storage |
 | NFS client installer | `nfs-client-installer.yaml` | DaemonSet installing `nfs-common`, opt-in |
 | Keycloak RBAC bootstrap Job | `keycloak-rbac-bootstrap-job.yaml` | post-install/upgrade hook; groups mapper + shared-mount role |
@@ -182,8 +181,9 @@ Set `enabled: false` for BYO-Keycloak or local development. Override `namespace`
 
 ## Integrations
 
-- **[Nebi](/nebi-integration/)** — the environment manager. Ships into user pods via an init
-  container and needs a matching OIDC client for token exchange.
+- **[Nebi](/nebi-integration/)** — the environment manager. Its client ships into user pods
+  via an init container and is connected to the Nebi team server with the user's
+  JupyterHub sign-in.
 - **[MLflow](/mlflow-integration/)** — experiment tracking. Two values, one of which is a
   NetworkPolicy that has to name the pod port rather than the service port.
 - **[NebariApp](/nebariapp-integration/)** — the CRD fields this chart sets and why.

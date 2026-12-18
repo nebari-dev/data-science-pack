@@ -28,8 +28,8 @@ keycloak:
   hostname: ""
   # Realm name; matches the standard Nebari operator setup.
   realm: nebari
-  # In-cluster bitnami/keycloakx service host:port. Used by the hub <-> nebi
-  # token-exchange path when keycloak.hostname is empty.
+  # In-cluster bitnami/keycloakx service host:port. Used for the hub's token
+  # calls to Keycloak when keycloak.hostname is empty.
   serviceHost: "keycloak-keycloakx-http.keycloak.svc.cluster.local:8080"
   # OPTIONAL split-horizon OIDC. When set, the hub uses this base URL for the
   # backchannel legs (``token_url`` and ``userdata_url``) while the browser
@@ -38,7 +38,7 @@ keycloak:
   #
   # Needed on private-VPC clusters where in-cluster CoreDNS does NOT resolve
   # the external Keycloak hostname — the hub pod can't reach ``hostname`` at
-  # all, so token exchange over the primary URL fails. Setting this to the
+  # all, so the token calls over the primary URL fail. Setting this to the
   # in-cluster URL (e.g. ``http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080``)
   # keeps the browser legs on ``hostname`` (where the browser can resolve it)
   # while the backchannel legs go direct to the in-cluster Service (which
@@ -252,70 +252,67 @@ sharedStorage:
 # =============================================================================
 # Nebi Integration
 # =============================================================================
-# Companion service (nebari-nebi-pack) deployed in its own namespace.
+# Companion service (nebari-nebi-pack) deployed in its own namespace: the Nebi
+# team server. Every user also gets their own Nebi in JupyterLab (the Nebi
+# tile and the `nebi` CLI), which is connected to the team server for them
+# with the Keycloak sign-in they gave JupyterHub. There is no second sign-in:
+# the hub's Keycloak client takes the Nebi server's audience scope, so the
+# user's own access token is one the server accepts, and the hub hands it to
+# the user's pod and keeps it fresh (config/jupyterhub/04-nebi-server-token.py).
 nebi:
-  # Nebi binary image. An init container copies the nebi binary from this image
-  # into each JupyterLab pod, so the version is controlled at deploy time
-  # rather than baked into the JupyterLab image.
+  # Nebi client image: holds the `nebi` CLI and `nebi-web`, the local web app
+  # behind the Nebi tile. An init container copies both into each JupyterLab
+  # pod, so the version is controlled at deploy time rather than baked into
+  # the JupyterLab image.
   image:
-    repository: quay.io/nebari/nebi
+    repository: quay.io/nebari/nebi-web
     # Pinned manually per chart release (scripts/bump_image_tags.py only
     # handles the jupyterlab images); deployers can override to test a PR
     # build or roll forward. Leave non-empty so the init container is wired
-    # by default. sha-5ca877a == the nebi v0.15 tag commit.
-    # Must be >= v0.15: jupyterlab-launchpad >= 1.1.1 (pinned in
-    # images/jupyterlab/pixi.toml) listens for `nebi:job-completed` from this
-    # binary. Older nebi sends nothing, so kernel refresh silently falls back
-    # to the ~61s KernelSpecManager poll — no error is logged anywhere.
-    tag: "sha-5ca877a"
+    # by default.
+    # This is a build of Nebi's UX rework (branch ux-rework-dev of
+    # https://github.com/nebari-dev/nebi, with
+    # https://github.com/nebari-dev/nebi/pull/757), which has no release yet.
+    # It must match the Nebi server nebi-pack deploys: the client and the
+    # server before the rework do not talk to those after it.
+    tag: "sha-62eb9ab"
     pullPolicy: IfNotPresent
   # Set enabled: false when no Nebi server (nebari-nebi-pack) is deployed
   # alongside this pack. remoteURL and internalURL then resolve to empty,
-  # which turns off the hub <-> Nebi token exchange and the Nebi launcher
+  # which turns off the automatic server connection and the Nebi launcher
   # card, and the jhub-apps environment selector lists the user's own
-  # local Nebi workspaces (built in the JupyterLab Nebi tile or registered
-  # with `nebi init`) instead of the server's. The list comes from the
+  # local Nebi projects (made in the JupyterLab Nebi tile or with
+  # `nebi project create`) instead of the server's. The list comes from the
   # user's main JupyterLab; the hub keeps a copy for while it is stopped.
-  # An app copies the selected workspace's
+  # An app copies the selected project's
   # pixi.toml and pixi.lock into its own pod and builds the environment
   # there. Restart the hub after changing this: it only changes the hub's
   # config files, which an upgrade alone does not reload.
   remote:
     enabled: true
-  # External Nebi FQDN (browser-side, used for OIDC redirect).
+  # External Nebi URL: what each user's Nebi connects to, and where the
+  # launcher card points.
   # If empty, derived from keycloak.hostname as
   # `https://<subdomains.nebi>.<base-domain>`.
   remoteURL: ""
-  # In-cluster URL used by the hub for the token-exchange path.
+  # In-cluster URL the hub lists the server's projects through.
   # If empty, derived as
   # `http://nebi-pack-nebari-nebi-pack.<nebi.namespace>.svc.cluster.local`.
   internalURL: ""
-  # Namespace where nebi-pack is deployed. Used both for the network policy
-  # and to derive internalURL above.
+  # Namespace where nebi-pack is deployed. Used for the network policy, to
+  # derive internalURL above, and to derive the Nebi server's OIDC client ID.
   namespace: "nebi"
   # Helm release name used by nebi-pack. Drives the derived OIDC client ID
-  # `nebi-<releaseName>-nebari-nebi-pack` (operator naming convention).
+  # `<namespace>-<releaseName>-nebari-nebi-pack-public`.
   releaseName: "nebi-pack"
+  # Keycloak client scope that puts the Nebi server's client ID in a token's
+  # `aud`. nebi-pack creates it; this chart adds it to nebariapp.auth.scopes,
+  # so nebari-operator gives it to the hub's client. If empty, derived as
+  # `<Nebi client ID>-audience`, nebi-pack's default.
+  audienceScope: ""
   # Port the Nebi server listens on (used in hub -> nebi NetworkPolicy
   # egress rule).
   port: 8460
-  # Seed nebi's built-in default registry (quay.io/nebari_environments) in
-  # each user's per-pod nebi instance. Set false to remove it everywhere.
-  seedDefaultRegistry: true
-  # Admin-provisioned OCI registries for every user's nebi instance.
-  # Public (unauthenticated) registries only; entries carry no credentials.
-  # Rendered into a ConfigMap mounted at /etc/nebi/config.yaml in user pods
-  # (which nebi searches at boot). Each entry uses nebi's own
-  # `registries.entries` schema: name, url, namespace, default.
-  # Changes to this value (and to seedDefaultRegistry above) take effect
-  # only for user servers started after the hub pod restarts, since the
-  # mount wiring lives in the hub ConfigMap (01-spawner.py).
-  registries: []
-  # registries:
-  #   - name: acme-registry
-  #     url: registry.acme.com
-  #     namespace: acme-envs
-  #     default: true
 
 # Helm Job that one-shots Keycloak realm config for role-gated shared
 # mounts. Runs as a post-install / post-upgrade
@@ -446,7 +443,8 @@ jupyterhub:
     # In-cluster Nebi URL. If empty, derived from nebi.internalURL (which
     # defaults to the standard in-cluster service for nebi-pack).
     nebi-internal-url: ""
-    # Keycloak token endpoint used by the hub <-> nebi token exchange.
+    # Keycloak token endpoint the hub refreshes a user's access token at,
+    # for the Nebi server.
     # If empty, derived from keycloak.hostname (https) or
     # keycloak.serviceHost (in-cluster http), with keycloak.realm.
     keycloak-token-url: ""
@@ -463,10 +461,12 @@ jupyterhub:
     # consumed and the docstring on ``keycloak.backchannelURL`` at the top
     # of this file for the motivation.
     keycloak-backchannel-issuer-url: ""
-    # OIDC client IDs (provisioned by nebari-operator's AuthReconciler).
-    # If empty, derived from operator naming convention:
-    #   jupyterhub-<release>-<chart>   (this chart)
-    #   nebi-<nebi.releaseName>-nebari-nebi-pack
+    # OIDC client IDs. If empty, derived:
+    #   jupyterhub-<release>-<chart>   (this chart; provisioned by
+    #                                   nebari-operator's AuthReconciler)
+    #   <nebi.namespace>-<nebi.releaseName>-nebari-nebi-pack-public
+    #                                  (the Nebi server's; registered by
+    #                                   nebi-pack)
     nebi-client-id: ""
     jupyterhub-client-id: ""
     # ---------------------------------------------------------------------------
@@ -794,7 +794,7 @@ jupyterhub:
             mountPath: /merged
 
     # KC OIDC client secret. ``02-jhub-apps.py`` and ``03-nebi-envs.py``
-    # read this env var to do KC token exchange for the Nebi service.
+    # read this env var to refresh a user's access token for the Nebi server.
     # ``00-gateway-auth.py`` reads the same secret from /etc/oauth (file)
     # for the KeyCloakOAuthenticator wiring — both paths point at the
     # same operator-provisioned Secret.

@@ -6,14 +6,12 @@ import json
 import logging
 import os
 import tempfile
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 log = logging.getLogger(__name__)
 
-# Token exchange functions (_extract_error_body, _sync_refresh_access_token,
-# _sync_exchange_access_token_for_nebi_id_token,
-# _sync_exchange_nebi_id_token_for_jwt, get_nebi_jwt) are defined in
+# The token functions (get_nebi_access_token and what it uses) are defined in
 # 01-spawner.py which loads first.  JupyterHub executes config files in the
 # same namespace, so they are available here as globals.
 
@@ -22,12 +20,23 @@ log = logging.getLogger(__name__)
 # Nebi environment listing callable
 # ---------------------------------------------------------------------------
 
+# One page of the server's project list, and the most pages read: a selector
+# with more entries than this is not usable anyway.
+_PAGE_SIZE = 100
+_MAX_PAGES = 20
+
+
 def get_nebi_environments(user):
-    """Return list of ready nebi workspaces as '{owner_username}/{workspace_name}' strings.
+    """Return the names of the Nebi server's projects the user can view.
 
     Called synchronously by jhub-apps to populate the environment selector dropdown.
     The `user` parameter is a dict from the JupyterHub API, containing:
       {"name": "alice", "auth_state": {"access_token": "...", "refresh_token": "..."}, ...}
+
+    The server is asked as the user, with the user's own Keycloak access
+    token, so the list is what the user would see in Nebi. A project's name
+    is unique on a server, and it is what the app pod imports
+    (_nebi_pre_spawn_hook in 01-spawner.py).
 
     On any failure, returns an empty list (graceful degradation).
     """
@@ -40,130 +49,38 @@ def get_nebi_environments(user):
     hub_secret = os.environ.get("JUPYTERHUB_OIDC_CLIENT_SECRET", "")
     nebi_url = get_chart_config("nebi-internal-url")
 
-    if not all([keycloak_url, nebi_cid, hub_cid, hub_secret, nebi_url]):
-        missing = []
-        if not keycloak_url:
-            missing.append("keycloak-token-url")
-        if not nebi_cid:
-            missing.append("nebi-client-id")
-        if not hub_cid:
-            missing.append("jupyterhub-client-id")
-        if not hub_secret:
-            missing.append("JUPYTERHUB_OIDC_CLIENT_SECRET")
-        if not nebi_url:
-            missing.append("nebi-internal-url")
+    missing = [
+        name for name, value in (
+            ("keycloak-token-url", keycloak_url),
+            ("nebi-client-id", nebi_cid),
+            ("jupyterhub-client-id", hub_cid),
+            ("JUPYTERHUB_OIDC_CLIENT_SECRET", hub_secret),
+            ("nebi-internal-url", nebi_url),
+        ) if not value
+    ]
+    if missing:
         log.error(
             "nebi-envs: cannot list environments for %s, missing config: %s",
             username, ", ".join(missing),
         )
         return []
 
-    # Extract auth_state from user dict.  jhub-apps fetches the user with a
-    # per-user token that lacks admin:auth_state scope, so auth_state is
-    # usually None.  Fall back to fetching it directly using the jhub-apps
-    # service API token (JUPYTERHUB_API_TOKEN) which has admin:auth_state.
-    # This is still per-user: we read THIS user's Keycloak tokens, then
-    # exchange them for a nebi JWT scoped to this user.
-    auth_state = user.get("auth_state")
-    if not auth_state:
-        api_url = os.environ.get("JUPYTERHUB_API_URL", "")
-        api_token = os.environ.get("JUPYTERHUB_API_TOKEN", "")
-        if api_url and api_token:
-            try:
-                req = Request(
-                    f"{api_url}/users/{username}",
-                    headers={"Authorization": f"token {api_token}"},
-                )
-                with urlopen(req, timeout=10) as resp:
-                    auth_state = json.loads(resp.read()).get("auth_state")
-                if auth_state:
-                    log.info(
-                        "nebi-envs: fetched auth_state for %s via hub API — keys=%s, "
-                        "has_refresh_token=%s, has_access_token=%s",
-                        username, list(auth_state.keys()),
-                        bool(auth_state.get("refresh_token")),
-                        bool(auth_state.get("access_token")),
-                    )
-                else:
-                    log.warning("nebi-envs: hub API returned auth_state=None for %s", username)
-            except Exception:
-                log.exception(
-                    "nebi-envs: failed to fetch auth_state for %s", username,
-                )
-        else:
-            log.warning("nebi-envs: JUPYTERHUB_API_URL/TOKEN not set, cannot fetch auth_state")
+    auth_state = _auth_state_of(user)
     if not auth_state:
         log.warning("nebi-envs: no auth_state for user %s, cannot list environments", username)
         return []
 
-    log.info(
-        "nebi-envs: auth_state for %s — keys=%s, has_refresh_token=%s, has_access_token=%s, source=%s",
-        username, list(auth_state.keys()),
-        bool(auth_state.get("refresh_token")),
-        bool(auth_state.get("access_token")),
-        "user_dict" if user.get("auth_state") else "hub_api_fallback",
-    )
-    refresh_token = auth_state.get("refresh_token")
-    access_token = auth_state.get("access_token", "")
-
-    if not refresh_token and not access_token:
-        log.warning(
-            "nebi-envs: no access_token or refresh_token for user %s, cannot list environments",
-            username,
-        )
-        return []
-
     try:
-        # Reuse the shared token exchange from 01-spawner.py
-        nebi_jwt = get_nebi_jwt(
-            refresh_token, access_token,
-            keycloak_url, nebi_cid, hub_cid, hub_secret, nebi_url,
+        token = get_nebi_access_token(
+            auth_state.get("refresh_token"), auth_state.get("access_token") or "",
+            keycloak_url, nebi_cid, hub_cid, hub_secret,
         )
-        if not nebi_jwt:
-            log.warning("nebi-envs: token exchange returned no JWT for %s", username)
+        if not token:
+            log.warning("nebi-envs: no Nebi server token for %s", username)
             return []
-
-        # Fetch workspaces from Nebi API
-        workspaces_url = f"{nebi_url.rstrip('/')}/api/v1/workspaces"
-        req = Request(
-            workspaces_url,
-            headers={"Authorization": f"Bearer {nebi_jwt}"},
-            method="GET",
-        )
-        try:
-            with urlopen(req, timeout=10) as resp:
-                workspaces = json.loads(resp.read())
-        except Exception:
-            log.exception(
-                "nebi-envs: failed to fetch workspaces for %s (url=%s)",
-                username, workspaces_url,
-            )
-            return []
-
-        # Validate response shape and filter to ready workspaces
-        if not isinstance(workspaces, list):
-            log.error(
-                "nebi-envs: unexpected workspaces response type %s for %s (expected list)",
-                type(workspaces).__name__, username,
-            )
-            return []
-
-        envs = []
-        for ws in workspaces:
-            if ws.get("status") != "ready":
-                continue
-            owner = ws.get("owner", {})
-            owner_username = owner.get("username", "")
-            ws_name = ws.get("name", "")
-            if owner_username and ws_name:
-                envs.append(f"{owner_username}/{ws_name}")
-
-        log.info(
-            "nebi-envs: listed %d ready environments for %s (total workspaces: %d)",
-            len(envs), username, len(workspaces),
-        )
+        envs = _server_project_names(username, nebi_url, token)
+        log.info("nebi-envs: listed %d server projects for %s", len(envs), username)
         return envs
-
     except Exception:
         log.exception(
             "nebi-envs: unexpected error listing environments for %s", username,
@@ -171,8 +88,70 @@ def get_nebi_environments(user):
         return []
 
 
+def _auth_state_of(user):
+    """The user's auth_state: from the user dict, else from the hub API.
+
+    jhub-apps fetches the user with a per-user token that lacks
+    admin:auth_state scope, so auth_state is usually None.  Fall back to
+    fetching it directly using the jhub-apps service API token
+    (JUPYTERHUB_API_TOKEN) which has admin:auth_state. This is still
+    per-user: we read THIS user's Keycloak tokens.
+    """
+    username = user.get("name", "<unknown>")
+    auth_state = user.get("auth_state")
+    if auth_state:
+        return auth_state
+    api_url = os.environ.get("JUPYTERHUB_API_URL", "")
+    api_token = os.environ.get("JUPYTERHUB_API_TOKEN", "")
+    if not (api_url and api_token):
+        log.warning("nebi-envs: JUPYTERHUB_API_URL/TOKEN not set, cannot fetch auth_state")
+        return None
+    try:
+        req = Request(
+            f"{api_url}/users/{quote(username, safe='')}",
+            headers={"Authorization": f"token {api_token}"},
+        )
+        with urlopen(req, timeout=10) as resp:
+            return json.loads(resp.read()).get("auth_state")
+    except Exception:
+        log.exception("nebi-envs: failed to fetch auth_state for %s", username)
+        return None
+
+
+def _server_project_names(username, nebi_url, token):
+    """Read the project list of the Nebi server, page by page; [] on a failure."""
+    names = []
+    cursor = ""
+    for _ in range(_MAX_PAGES):
+        query = {"limit": _PAGE_SIZE}
+        if cursor:
+            query["cursor"] = cursor
+        url = f"{nebi_url.rstrip('/')}/api/v1/projects?{urlencode(query)}"
+        try:
+            with urlopen(Request(url, headers={"Authorization": f"Bearer {token}"}), timeout=10) as resp:
+                page = json.loads(resp.read())
+        except Exception:
+            log.exception("nebi-envs: failed to list server projects for %s (url=%s)", username, url)
+            return []
+        projects = page.get("projects") if isinstance(page, dict) else None
+        if not isinstance(projects, list):
+            log.error("nebi-envs: unexpected project list from the Nebi server for %s", username)
+            return []
+        # A brace would be expanded as a template by KubeSpawner (see
+        # _add_workspace_build_container in 01-spawner.py).
+        names += [
+            p["name"] for p in projects
+            if isinstance(p, dict) and isinstance(p.get("name"), str)
+            and p["name"] and "{" not in p["name"] and "}" not in p["name"]
+        ]
+        cursor = page.get("next_cursor") or ""
+        if not cursor:
+            break
+    return names
+
+
 # ---------------------------------------------------------------------------
-# Local workspace listing (no remote Nebi server)
+# Local project listing (no Nebi server)
 # ---------------------------------------------------------------------------
 
 # In-cluster address of the hub's proxy. The service name is hardcoded
@@ -219,9 +198,9 @@ def _saved_list(username):
 
 
 def get_local_nebi_environments(user):
-    """Return the user's local Nebi workspaces, each as the directory it lives in.
+    """Return the user's local Nebi projects, each as the directory it lives in.
 
-    Used when no remote Nebi server is deployed. The workspaces live on the
+    Used when no Nebi server is deployed. The workspaces live on the
     user's own volumes, which the hub cannot read, so ask the Nebi instance
     inside the user's running JupyterLab and remember the answer. While
     JupyterLab is stopped, or if asking it fails, offer the remembered list.
@@ -279,41 +258,49 @@ def _short_lived_user_token(username):
 
 
 def _fetch_lab_workspaces(username, server_url, token):
-    """GET the workspaces from a JupyterLab server; None on any failure."""
-    # The first request may have to start `nebi serve`, which
-    # jupyter-server-proxy waits up to 20s for.
-    req = Request(f"{server_url}nebi/api/v1/workspaces", headers={"Authorization": f"token {token}"})
+    """GET the projects from the Nebi of a JupyterLab server; None on any failure."""
+    # The first request may have to start nebi-web, which jupyter-server-proxy
+    # waits for. nebi-web answers only requests for the host users open
+    # JupyterLab at, so name it: the hub's proxy routes by path, not by host.
+    headers = {"Authorization": f"token {token}"}
+    external_host = get_chart_config("external-url")
+    if external_host:
+        headers["Host"] = external_host
+    req = Request(f"{server_url}nebi/api/v1/projects", headers=headers)
     try:
-        with urlopen(req, timeout=30) as resp:
-            workspaces = json.loads(resp.read())
+        with urlopen(req, timeout=60) as resp:
+            body = json.loads(resp.read())
     except Exception:
         log.exception("nebi-envs: failed to list local environments for %s", username)
         return None
 
-    if not isinstance(workspaces, list):
+    projects = body.get("projects") if isinstance(body, dict) else None
+    if not isinstance(projects, list):
         log.error(
-            "nebi-envs: unexpected local workspaces response type %s for %s (expected list)",
-            type(workspaces).__name__, username,
+            "nebi-envs: unexpected local project list for %s (%s)",
+            username, type(body).__name__,
         )
         return None
 
-    envs = _usable_workspace_dirs(workspaces)
+    envs = _usable_workspace_dirs(projects)
     log.info(
-        "nebi-envs: listed %d local environments for %s (total workspaces: %d)",
-        len(envs), username, len(workspaces),
+        "nebi-envs: listed %d local environments for %s (total projects: %d)",
+        len(envs), username, len(projects),
     )
     return envs
 
 
-def _usable_workspace_dirs(workspaces):
-    """The directories of the ready workspaces an app pod can copy from.
+def _usable_workspace_dirs(projects):
+    """The directories of the projects an app pod can copy from.
 
-    _local_workspace_dir (01-spawner.py) is the same check the spawner applies
-    to the selection.
+    An app builds its own environment from the project's pixi.toml and
+    pixi.lock, so whether the project is installed in JupyterLab does not
+    matter. _local_workspace_dir (01-spawner.py) is the same check the
+    spawner applies to the selection.
     """
     return [
-        ws["path"] for ws in workspaces
-        if ws.get("status") == "ready" and _local_workspace_dir(ws.get("path"))
+        p["path"] for p in projects
+        if isinstance(p, dict) and _local_workspace_dir(p.get("path"))
     ]
 
 
@@ -350,6 +337,6 @@ if not _local_nebi_workspaces:
 else:
     c.JAppsConfig.conda_envs = get_local_nebi_environments
     log.info(
-        "nebi-envs: no remote Nebi server configured, "
-        "environment selector lists local workspaces"
+        "nebi-envs: no Nebi server configured, "
+        "environment selector lists local projects"
     )

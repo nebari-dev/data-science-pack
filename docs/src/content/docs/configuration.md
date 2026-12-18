@@ -36,7 +36,7 @@ derivation rules and the defaults worth knowing about before you override them.
 - [Values reference](/values-reference/) — every field in every section.
 - [Server profiles](/server-profiles/) — `jupyterhub.custom.profiles`, image choices, and
   per-group gating.
-- [Nebi integration](/nebi-integration/) — the `nebi.*` values and the token exchange behind
+- [Nebi integration](/nebi-integration/) — the `nebi.*` values and the single sign-in behind
   them.
 - [MLflow integration](/mlflow-integration/) — `jupyterhub.singleuser.extraEnv` plus an
   egress rule.

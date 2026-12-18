@@ -300,6 +300,16 @@ class KeyCloakOAuthenticator(GenericOAuthenticator):
 
     logout_handler = KeyCloakLogoutHandler
 
+    # Hub handlers that only make sense with this authenticator, because
+    # they serve what it keeps in auth_state. Later config files append
+    # (route, handler class) pairs; 04-nebi-server-token.py adds the API a
+    # user's pod asks for its Nebi server token. Routes are relative to the
+    # hub prefix, like the authenticator's own.
+    hub_handlers: ClassVar[list] = []
+
+    def get_handlers(self, app):
+        return super().get_handlers(app) + list(self.hub_handlers)
+
     # Populated by configure() at startup. Logout + refresh_user read this
     # off the authenticator instance at request time. Class attribute (not
     # traitlet) because traitlets' config-loader rejects unknown names

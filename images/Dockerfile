@@ -4,8 +4,9 @@ FROM ${BASE_IMAGE} AS builder
 LABEL MAINTAINER="Nebari development team"
 
 # Pinned pixi release; bump deliberately. Must match the version
-# used to generate the pixi.lock files in this repo.
-ARG PIXI_VERSION=v0.81.0
+# used to generate the pixi.lock files in this repo, and be at least the
+# version Nebi asks for (0.82.1): Nebi runs this pixi.
+ARG PIXI_VERSION=v0.82.1
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
@@ -109,27 +110,22 @@ ENV NVIDIA_PATH=/usr/local/nvidia/bin
 ENV PATH=/opt/jupyterlab/.pixi/envs/${DEFAULT_ENV}/bin:${NVIDIA_PATH}:$PATH
 
 
-# ========== nebi-source (resolve nebi binary) ===========
-# When NEBI_IMAGE is set (e.g., quay.io/nebari/nebi:sha-abc1234), the binary is
-# copied from that image. Otherwise, downloaded from the GitHub release.
-# Useful for testing unreleased nebi versions.
-FROM ${NEBI_IMAGE:-scratch} AS nebi-source
+# ========== nebi-source (the Nebi client binaries) ===========
+# The image that holds the `nebi` CLI and `nebi-web`, Nebi's local web app.
+# The chart copies both from its own pinned nebi-web image into each pod at
+# start (nebi.image in values.yaml); the copies baked here are what runs when
+# that init container is turned off.
+# NEBI_IMAGE overrides the default, to bake another build.
+FROM ${NEBI_IMAGE:-quay.io/nebari/nebi-web:sha-62eb9ab} AS nebi-source
 
 # ========== jupyterlab (base + nebi) ===========
 FROM jupyterlab-base AS jupyterlab
 
-ARG NEBI_VERSION=0.15
-ARG TARGETARCH
-
-# Install nebi: copy from NEBI_IMAGE if provided, else download from GitHub release.
-RUN --mount=from=nebi-source,dst=/nebi-source \
-    if [ -f /nebi-source/app/nebi ]; then \
-        cp /nebi-source/app/nebi /usr/local/bin/nebi; \
-    else \
-        curl -fsSL \
-        "https://github.com/nebari-dev/nebi/releases/download/v${NEBI_VERSION}/nebi_${NEBI_VERSION}_linux_$([ "${TARGETARCH}" = "amd64" ] && echo "x86_64" || echo "arm64").tar.gz" \
-        | tar -xz -C /usr/local/bin nebi; \
-    fi
+COPY --from=nebi-source /app/nebi /app/nebi-web /usr/local/libexec/nebi/
+# `nebi` on PATH picks the pod's pinned copy or the baked one, and answers
+# `nebi workspace list` for the tools that still ask it. nebi-server-token
+# and nebi-autoconnect connect Nebi to the team server as the hub's user.
+COPY --chmod=755 nebi/bin/nebi nebi/bin/nebi-server-token nebi/bin/nebi-autoconnect /usr/local/bin/
 
 # ========== terminal customization ===========
 # Install Starship prompt (multi-arch: amd64/arm64). Colors use ANSI

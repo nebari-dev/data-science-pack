@@ -5,6 +5,21 @@
   {{- $defaultHostname := required "Set keycloak.hostname (for auto-derivation) or nebariapp.hostname explicitly." (include "nebari-data-science-pack.hubHostname" .) -}}
   {{- $_ := set $spec "hostname" $defaultHostname -}}
 {{- end -}}
+{{- /*
+  The hub's Keycloak client takes the Nebi server's audience scope, so the
+  access token the hub holds for a user names the Nebi server in `aud` and the
+  user's Nebi needs no sign-in of its own. nebari-operator assigns every scope
+  listed here to the client as a default scope, so the hub does not have to
+  request it.
+*/ -}}
+{{- $audienceScope := include "nebari-data-science-pack.nebiAudienceScope" . -}}
+{{- if and $audienceScope $spec.auth $spec.auth.enabled -}}
+  {{- $scopes := $spec.auth.scopes | default list -}}
+  {{- if not (has $audienceScope $scopes) -}}
+    {{- $auth := set (deepCopy $spec.auth) "scopes" (append $scopes $audienceScope) -}}
+    {{- $spec = set (deepCopy $spec) "auth" $auth -}}
+  {{- end -}}
+{{- end -}}
 {{- include "nebari-app.nebariApp" (dict
     "metadata" (dict
       "name"      (include "nebari-data-science-pack.fullname" .)

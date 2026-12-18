@@ -18,7 +18,7 @@ Nebari's custom images, per-group shared storage, and integration with the
 | **jhub-apps** | Deploy and share data science applications (Streamlit, Panel, custom commands) alongside notebooks |
 | **NebariApp integration** | Registers routing, Keycloak OAuth, and a landing-page card via the Nebari Operator |
 | **Shared storage** | Per-group directories (`/shared/<group>`) mounted into every user pod |
-| **Nebi integration** | Ships the `nebi` environment-manager binary into JupyterLab pods via an init container |
+| **Nebi integration** | Ships the Nebi environment manager into JupyterLab pods and connects it to the Nebi team server with the user's JupyterHub sign-in |
 | **RBAC bootstrap** | One-shot Keycloak Job that wires group-membership claims and shared-mount roles |
 | **Dummy authenticator** | Any username/password works for local development; OAuth/Keycloak configurable for production |
 
@@ -32,7 +32,7 @@ Nebari's custom images, per-group shared storage, and integration with the
 
 - [Admin setup](/admin-setup/) — cluster prerequisites, the one required value, and what the chart creates.
 - [Server profiles](/server-profiles/) — sizing JupyterLab servers and gating profiles by group.
-- [Nebi integration](/nebi-integration/) — wiring the environment manager: images, OIDC, registries.
+- [Nebi integration](/nebi-integration/) — wiring the environment manager: images, OIDC, the single sign-in.
 - [MLflow integration](/mlflow-integration/) — letting notebooks log experiments to MLflow.
 
 ## Reference

@@ -1,15 +1,12 @@
 """KubeSpawner configuration."""
 # ruff: noqa: F821 - `c` is a magic global provided by JupyterHub
 
-import asyncio
 import json
 import logging
 import os
 import posixpath
 import shlex
 import string
-import urllib.error
-import urllib.request
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -74,29 +71,6 @@ c.KubeSpawner.volume_mounts = [
         "subPath": "jupyter_server_config.py",
     },
 ]
-
-# ---------------------------------------------------------------------------
-# Admin-provisioned nebi config (OCI registries, default-registry seed flag).
-# Helm renders the deployer's `nebi.registries` / `nebi.seedDefaultRegistry`
-# values into a ConfigMap and substitutes its name below; the placeholder
-# stays literal (and is skipped) when the deployer customizes neither value.
-# nebi searches /etc/nebi/config.yaml at boot, so mounting is all it takes.
-# ---------------------------------------------------------------------------
-_NEBI_CONFIG_CM = "__NEBI_CONFIG_CM__"
-if _NEBI_CONFIG_CM and not _NEBI_CONFIG_CM.startswith("__"):
-    c.KubeSpawner.volumes.append(
-        {
-            "name": "nebi-config",
-            "configMap": {"name": _NEBI_CONFIG_CM},
-        }
-    )
-    c.KubeSpawner.volume_mounts.append(
-        {
-            "name": "nebi-config",
-            "mountPath": "/etc/nebi/config.yaml",
-            "subPath": "config.yaml",
-        }
-    )
 
 c.KubeSpawner.notebook_dir = "/home/jovyan"
 c.KubeSpawner.working_dir = "/home/jovyan"
@@ -205,24 +179,27 @@ if shared_storage_enabled:
 # ---------------------------------------------------------------------------
 # Nebi binary (init container)
 # ---------------------------------------------------------------------------
-# Copy the nebi binary from the nebi server image into the JupyterLab pod
-# so the version matches what the deployment specifies, not what was baked
-# into the jupyterlab image at build time.
+# Copy the Nebi client (the `nebi` CLI and `nebi-web`, the local web app) from
+# the nebi-web image into the JupyterLab pod, so the version matches what the
+# deployment specifies, not what was baked into the jupyterlab image at build
+# time. The image's own /usr/local/bin/nebi and its jupyter_server_config.py
+# prefer the copies in _NEBI_BIN_DIR when they are there.
+_NEBI_BIN_DIR = "/opt/nebi/bin"
+_NEBI_BIN_MOUNT = {"name": "nebi-bin", "mountPath": _NEBI_BIN_DIR}
 nebi_image = get_chart_config("nebi-image")
 if nebi_image:
     c.KubeSpawner.volumes.append({
         "name": "nebi-bin",
         "emptyDir": {},
     })
-    c.KubeSpawner.volume_mounts.append({
-        "name": "nebi-bin",
-        "mountPath": "/usr/local/bin/nebi",
-        "subPath": "nebi",
-    })
+    c.KubeSpawner.volume_mounts.append(dict(_NEBI_BIN_MOUNT))
     c.KubeSpawner.init_containers.append({
         "name": "install-nebi",
         "image": nebi_image,
-        "command": ["sh", "-c", "cp /app/nebi /nebi-bin/nebi && chmod +x /nebi-bin/nebi"],
+        "command": [
+            "sh", "-c",
+            "cp /app/nebi /app/nebi-web /nebi-bin/ && chmod +x /nebi-bin/nebi /nebi-bin/nebi-web",
+        ],
         "imagePullPolicy": get_config("custom.nebi-image-pull-policy", "IfNotPresent"),
         "volumeMounts": [{
             "name": "nebi-bin",
@@ -302,28 +279,33 @@ def _setup_trust_bundle(spawner):
 env = dict(get_config("singleuser.extraEnv", {}))
 env["HOME"] = "/home/jovyan"
 
+# The Nebi team server (nebari-nebi-pack), when one is deployed. The user's
+# Nebi is connected to it for them, with the Keycloak sign-in they already
+# gave JupyterHub: images/nebi/bin/nebi-autoconnect connects with a token
+# from NEBI_SERVER_TOKEN_HELPER, and nebi runs the same helper whenever the
+# token is about to expire (see 04-nebi-server-token.py for the hub's side).
+_NEBI_TOKEN_HELPER = "/usr/local/bin/nebi-server-token"
 nebi_remote_url = get_chart_config("nebi-remote-url")
 if nebi_remote_url:
-    env["NEBI_REMOTE_URL"] = nebi_remote_url
+    env["NEBARI_NEBI_SERVER_URL"] = nebi_remote_url
+    env["NEBI_SERVER_TOKEN_HELPER"] = _NEBI_TOKEN_HELPER
 
-env["NEBI_STORAGE_WORKSPACES_DIR"] = "/var/lib/nebi/workspaces"
+# Where the Nebi tile and `nebi project create` put new projects: the
+# per-user workspace volume.
+env["NEBI_PROJECTS_DIR"] = "/var/lib/nebi/workspaces"
 
 # Tell jhub-app-proxy to activate an app's environment with pixi (it looks
-# the workspace up via `nebi workspace list`) instead of conda. Set for
-# every pod rather than only when a remote Nebi server is configured, so
-# apps can also run in the user's local Nebi workspaces.
+# the project up via `nebi workspace list`, which images/nebi/bin/nebi
+# answers) instead of conda. Set for every pod rather than only when a Nebi
+# server is configured, so apps can also run in the user's local projects.
 env["JHUB_APP_ENV_MANAGER"] = "pixi"
 
-# nebi's local-mode netguard only accepts loopback Origin headers by default.
-# Browsers send the hub's public origin on CORS-mode asset requests (the SPA
-# bundle is emitted as <script type="module" crossorigin>), which blanked the
-# Nebi tile (https://github.com/nebari-dev/nebi/issues/489). Allow the hub
-# origin explicitly; the env var reaches nebi because jupyter-server-proxy
-# children inherit the pod environment. Older nebi builds without
-# server.allowed_origins ignore it.
+# nebi-web answers only requests for its own loopback address unless told
+# which origin embeds it. JupyterLab frames it from the hub's public origin,
+# and jupyter-server-proxy passes the browser's Host and Origin on unchanged.
 _hub_external_host = get_chart_config("external-url")
 if _hub_external_host:
-    env["NEBI_SERVER_ALLOWED_ORIGINS"] = f"https://{_hub_external_host}"
+    env["NEBI_WEB_ALLOWED_ORIGINS"] = f"https://{_hub_external_host}"
 
 # code-server >= 4.106 exits this many seconds after its last browser
 # connection closes. Keyed to singleuserCuller.server.shutdownNoActivityTimeout
@@ -606,12 +588,15 @@ else:
 
 
 # ---------------------------------------------------------------------------
-# Keycloak token exchange helpers (synchronous, shared)
+# Keycloak token helpers (synchronous, shared)
 # ---------------------------------------------------------------------------
-# These synchronous functions are the single implementation of the 3-step
-# Keycloak → Nebi token exchange.  They are used by:
-#   - _nebi_pre_spawn_hook (below) via asyncio.to_thread()
-#   - 03-nebi-envs.py directly (jhub-apps calls conda_envs synchronously)
+# The Nebi server is an OIDC resource server: it takes the access tokens of
+# the realm's Keycloak whose `aud` names its client ID, and mints none of its
+# own. The hub's Keycloak client carries nebi-pack's audience client scope
+# (see templates/nebariapp.yaml), so the user's own access token, refreshed,
+# is the credential. These synchronous functions are used by:
+#   - 03-nebi-envs.py (jhub-apps calls conda_envs synchronously)
+#   - 04-nebi-server-token.py (the hub API a user's pod asks for a token)
 #
 # Using urllib.request (not Tornado AsyncHTTPClient) so the same code works
 # in both sync and async contexts.
@@ -654,7 +639,7 @@ def _log_token_diagnostics(label, token):
     claims = _decode_jwt_claims(token)
     if not claims:
         log.warning(
-            "token-exchange: %s token is not a JWT (opaque token, len=%d)",
+            "nebi-token: %s token is not a JWT (opaque token, len=%d)",
             label, len(token),
         )
         return
@@ -662,7 +647,7 @@ def _log_token_diagnostics(label, token):
     exp = claims.get("exp", 0)
     now = int(time.time())
     log.info(
-        "token-exchange: %s token — iss=%s, aud=%s, azp=%s, exp=%s (%s), sub=%s, scope=%s",
+        "nebi-token: %s token — iss=%s, aud=%s, azp=%s, exp=%s (%s), sub=%s, scope=%s",
         label,
         claims.get("iss", "<missing>"),
         claims.get("aud", "<missing>"),
@@ -679,7 +664,7 @@ def _sync_refresh_access_token(refresh_token, keycloak_url, hub_client_id, hub_c
 
     Returns the new access token string, or empty string on failure.
     """
-    log.info("token-exchange step 1: refreshing access token (url=%s, client_id=%s)", keycloak_url, hub_client_id)
+    log.info("nebi-token: refreshing access token (url=%s, client_id=%s)", keycloak_url, hub_client_id)
     body = urlencode({
         "grant_type": "refresh_token",
         "refresh_token": refresh_token,
@@ -697,220 +682,259 @@ def _sync_refresh_access_token(refresh_token, keycloak_url, hub_client_id, hub_c
             data = json.loads(resp.read())
             token = data.get("access_token", "")
             if token:
-                log.info("token-exchange step 1: refresh succeeded")
+                log.info("nebi-token: refresh succeeded")
                 _log_token_diagnostics("refreshed access", token)
             else:
-                log.error("token-exchange step 1: refresh response had no access_token (keys: %s)", list(data.keys()))
+                log.error("nebi-token: refresh response had no access_token (keys: %s)", list(data.keys()))
             return token
     except Exception as exc:
         resp_body = _extract_error_body(exc)
         log.exception(
-            "token-exchange step 1 FAILED: response=%s (url=%s, client_id=%s)",
+            "nebi-token FAILED: response=%s (url=%s, client_id=%s)",
             resp_body, keycloak_url, hub_client_id,
         )
         return ""
 
 
-def _sync_exchange_access_token_for_nebi_id_token(
-    access_token, keycloak_url, nebi_client_id, hub_client_id, hub_client_secret,
-):
-    """Exchange a JupyterHub access token for a Nebi-audience ID token via Keycloak.
+def _token_audiences(token):
+    """The `aud` claim of a JWT as a list; empty when there is none."""
+    aud = _decode_jwt_claims(token).get("aud")
+    if isinstance(aud, str):
+        return [aud]
+    return [a for a in aud if isinstance(a, str)] if isinstance(aud, list) else []
 
-    Returns the Nebi ID token string, or empty string on failure.
+
+def _token_seconds_left(token):
+    """Seconds until a JWT's `exp`; 0 when it has none or is not a JWT."""
+    import time
+    exp = _decode_jwt_claims(token).get("exp")
+    if not isinstance(exp, (int, float)):
+        return 0
+    return exp - time.time()
+
+
+def nebi_accepts(token, nebi_client_id, min_seconds=60):
+    """Whether the Nebi server would take `token` for at least `min_seconds` more.
+
+    Not a verification: the server checks the signature. This only tells a
+    usable token from one that has expired or was issued before the hub's
+    client carried the audience scope.
     """
-    log.info(
-        "token-exchange step 2: exchanging access token for nebi ID token "
-        "(url=%s, audience=%s, client_id=%s)",
-        keycloak_url, nebi_client_id, hub_client_id,
+    return bool(
+        token
+        and nebi_client_id in _token_audiences(token)
+        and _token_seconds_left(token) > min_seconds
     )
-    body = urlencode({
-        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
-        "subject_token": access_token,
-        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
-        "audience": nebi_client_id,
-        "client_id": hub_client_id,
-        "client_secret": hub_client_secret,
-    }).encode("utf-8")
-    req = Request(
-        keycloak_url,
-        data=body,
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-        method="POST",
-    )
-    try:
-        with urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read())
-            # Prefer id_token if present (has user identity claims), fall back to access_token
-            token = data.get("id_token") or data.get("access_token", "")
-            if token:
-                log.info("token-exchange step 2: exchange succeeded (got %s)", "id_token" if data.get("id_token") else "access_token")
-                _log_token_diagnostics("exchanged nebi", token)
-            else:
-                log.error("token-exchange step 2: exchange response had no id_token or access_token (keys: %s)", list(data.keys()))
-            return token
-    except Exception as exc:
-        resp_body = _extract_error_body(exc)
-        log.exception(
-            "token-exchange step 2 FAILED: response=%s (url=%s, audience=%s, client_id=%s)",
-            resp_body, keycloak_url, nebi_client_id, hub_client_id,
+
+
+def get_nebi_access_token(refresh_token, access_token, keycloak_url, nebi_cid, hub_cid, hub_secret):
+    """Return a Keycloak access token for the user that the Nebi server accepts.
+
+    The stored access token is used while it has time left; otherwise the
+    refresh token gets a new one. Returns "" on any failure.
+    """
+    if nebi_accepts(access_token, nebi_cid):
+        return access_token
+    if not refresh_token:
+        log.warning("nebi-token: the access token is not usable and there is no refresh token")
+        return ""
+    token = _sync_refresh_access_token(refresh_token, keycloak_url, hub_cid, hub_secret)
+    if not token:
+        return ""
+    if nebi_cid not in _token_audiences(token):
+        log.error(
+            "nebi-token: the hub's Keycloak token does not name %s in aud (aud=%s). "
+            "The hub's Keycloak client %s needs the client scope %s-audience, which "
+            "nebi-pack creates and this chart asks for in nebariapp.auth.scopes.",
+            nebi_cid, _token_audiences(token), hub_cid, nebi_cid,
         )
         return ""
-
-
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Prevent urllib from following redirects (matches Tornado follow_redirects=False)."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(newurl, code, msg, headers, fp)
-
-
-def _sync_exchange_nebi_id_token_for_jwt(nebi_id_token, nebi_internal_url):
-    """Exchange a Nebi-audience ID token for a Nebi JWT via the session endpoint.
-
-    Uses a no-redirect opener so auth failures surface as errors instead of
-    silently following a redirect to a login page.
-    Returns the Nebi JWT string, or empty string on failure.
-    """
-    session_url = f"{nebi_internal_url.rstrip('/')}/api/v1/auth/session"
-    log.info("token-exchange step 3: exchanging nebi ID token for JWT (url=%s)", session_url)
-    req = Request(
-        session_url,
-        headers={"Cookie": f"IdToken={nebi_id_token}"},
-        method="GET",
-    )
-    opener = urllib.request.build_opener(_NoRedirectHandler)
-    try:
-        with opener.open(req, timeout=10) as resp:
-            data = json.loads(resp.read())
-            token = data.get("token", "")
-            if token:
-                log.info("token-exchange step 3: nebi JWT obtained (len=%d)", len(token))
-            else:
-                log.error("token-exchange step 3: nebi session response had no 'token' key (keys: %s)", list(data.keys()))
-            return token
-    except Exception as exc:
-        resp_body = _extract_error_body(exc)
-        log.exception(
-            "token-exchange step 3 FAILED: response=%s (url=%s)",
-            resp_body, session_url,
-        )
-        return ""
-
-
-def get_nebi_jwt(refresh_token, access_token, keycloak_url, nebi_cid, hub_cid, hub_secret, nebi_url):
-    """Run the full 3-step token exchange and return a Nebi JWT.
-
-    This is a synchronous, self-contained helper used by both the spawner hook
-    (via asyncio.to_thread) and the jhub-apps environment listing callable
-    (03-nebi-envs.py).
-
-    Returns the Nebi JWT string, or empty string on any failure.
-    """
-    log.info("token-exchange: starting 3-step exchange (keycloak=%s, nebi=%s)", keycloak_url, nebi_url)
-
-    # Step 1: Refresh the access token (preferred) or use the existing one
-    if refresh_token:
-        access_token = _sync_refresh_access_token(
-            refresh_token, keycloak_url, hub_cid, hub_secret,
-        )
-        if not access_token:
-            log.error("token-exchange: aborting — step 1 (refresh) returned no token")
-            return ""
-    elif access_token:
-        log.info("token-exchange: no refresh_token, using existing access_token")
-        _log_token_diagnostics("existing access", access_token)
-    else:
-        log.error("token-exchange: aborting — no refresh_token and no access_token")
-        return ""
-
-    # Step 2: Exchange access token for Nebi-audience ID token
-    nebi_id_token = _sync_exchange_access_token_for_nebi_id_token(
-        access_token, keycloak_url, nebi_cid, hub_cid, hub_secret,
-    )
-    if not nebi_id_token:
-        log.error("token-exchange: aborting — step 2 (exchange) returned no token")
-        return ""
-
-    # Step 3: Exchange Nebi ID token for Nebi JWT
-    nebi_jwt = _sync_exchange_nebi_id_token_for_jwt(nebi_id_token, nebi_url)
-    if not nebi_jwt:
-        log.error("token-exchange: aborting — step 3 (nebi session) returned no token")
-        return ""
-
-    log.info("token-exchange: all 3 steps succeeded")
-    return nebi_jwt
+    return token
 
 
 # ---------------------------------------------------------------------------
-# Nebi auto-authentication (pre-spawn hook)
+# Nebi in the user's pod (pre-spawn hook)
 # ---------------------------------------------------------------------------
 
 
-async def _nebi_pre_spawn_hook(spawner):
-    """Authenticate the user with the remote Nebi server at spawn time.
+# The Secret the hub keeps the seed of every user's Nebi key in, and where a
+# pod finds the Kubernetes API's credentials.
+_NEBI_SEED_SECRET = "nebi-secrets-seed"
+_K8S_SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+_nebi_seed = ""
 
-    Exchanges the user's Keycloak token for a Nebi JWT and injects it as
-    NEBI_AUTH_TOKEN into the pod environment.
-    Non-fatal: if any step fails, the pod still spawns without auto-auth.
-    """
-    auth_state = await spawner.user.get_auth_state()
-    if not auth_state:
-        log.warning("No auth_state for %s, skipping Nebi auto-auth", spawner.user.name)
-        return
 
-    keycloak_url = get_chart_config("keycloak-token-url")
-    nebi_cid = get_chart_config("nebi-client-id")
-    hub_cid = get_chart_config("jupyterhub-client-id")
-    hub_secret = os.environ.get("JUPYTERHUB_OIDC_CLIENT_SECRET", "")
-    nebi_url = get_chart_config("nebi-internal-url")
+def _k8s_api(method, path, body=None):
+    """Call the Kubernetes API as the hub's service account: (status, JSON body)."""
+    import ssl
+    from urllib.error import HTTPError
 
-    if not all([keycloak_url, nebi_cid, hub_cid, hub_secret, nebi_url]):
-        log.warning("Nebi auto-auth not fully configured, skipping")
-        return
-
+    host = os.environ["KUBERNETES_SERVICE_HOST"]
+    if ":" in host:
+        host = f"[{host}]"
+    port = os.environ.get("KUBERNETES_SERVICE_PORT", "443")
+    token = Path(_K8S_SA_DIR, "token").read_text().strip()
+    request = Request(
+        f"https://{host}:{port}{path}",
+        data=json.dumps(body).encode() if body is not None else None,
+        method=method,
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    context = ssl.create_default_context(cafile=str(Path(_K8S_SA_DIR, "ca.crt")))
     try:
-        refresh_token = auth_state.get("refresh_token")
-        access_token = auth_state.get("access_token") or ""
+        with urlopen(request, timeout=10, context=context) as response:
+            return response.status, json.loads(response.read() or b"null")
+    except HTTPError as e:
+        return e.code, None
 
-        if not refresh_token and not access_token:
-            log.warning("No access_token or refresh_token for %s, skipping", spawner.user.name)
-            return
 
-        # Run the synchronous token exchange in a thread to avoid blocking
-        # the Tornado event loop.
-        nebi_jwt = await asyncio.to_thread(
-            get_nebi_jwt,
-            refresh_token, access_token,
-            keycloak_url, nebi_cid, hub_cid, hub_secret, nebi_url,
-        )
-        if not nebi_jwt:
-            log.warning("Nebi token exchange returned no JWT for %s", spawner.user.name)
-            return
+def _read_or_create_nebi_seed():
+    """Read the seed from its Secret in the hub's namespace, creating it once.
 
-        spawner.environment = {**spawner.environment, "NEBI_AUTH_TOKEN": nebi_jwt}
-        log.info("Nebi auto-auth succeeded for %s", spawner.user.name)
+    A Secret that exists is never written: a seed that changed would lock
+    every user out of what their Nebi stored.
+    """
+    import base64
+    import secrets
 
-        # If a nebi workspace is selected (via jhub-apps environment selector),
-        # pull it from the server into the pod's own directory.
-        conda_env = getattr(spawner, "user_options", {}).get("conda_env", "")
-        if conda_env:
-            workspace_name = conda_env.rsplit("/", 1)[-1] if "/" in conda_env else conda_env
-            log.info(
-                "Adding nebi-pull init container for workspace %s (user %s)",
-                workspace_name, spawner.user.name,
-            )
-            _add_workspace_build_container(
-                spawner,
-                name="nebi-pull",
-                fetch='nebi pull "$WORKSPACE_NAME" -o . --force',
-                env={
-                    "WORKSPACE_NAME": workspace_name,
-                    "NEBI_AUTH_TOKEN": nebi_jwt,
-                    "NEBI_REMOTE_URL": get_chart_config("nebi-remote-url"),
+    namespace = Path(_K8S_SA_DIR, "namespace").read_text().strip()
+    collection = f"/api/v1/namespaces/{namespace}/secrets"
+    # Twice: when two hubs start together one creates it and the other reads it.
+    for _ in range(2):
+        status, found = _k8s_api("GET", f"{collection}/{_NEBI_SEED_SECRET}")
+        if status == 200:
+            seed = base64.b64decode((found.get("data") or {}).get("seed", "")).decode()
+            if len(seed) < 32:
+                raise RuntimeError(f"Secret {namespace}/{_NEBI_SEED_SECRET} holds no seed of 32 characters or more")
+            return seed
+        if status != 404:
+            raise RuntimeError(f"reading Secret {namespace}/{_NEBI_SEED_SECRET}: HTTP {status}")
+        seed = secrets.token_hex(32)
+        status, _created = _k8s_api("POST", collection, {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "type": "Opaque",
+            "metadata": {
+                "name": _NEBI_SEED_SECRET,
+                # No app.kubernetes.io/instance label: Argo CD and Helm must
+                # not take this for theirs and prune or replace it.
+                "labels": {"app.kubernetes.io/created-by": "jupyterhub"},
+                "annotations": {
+                    "nebari.dev/description": "Seed of the keys users' Nebi encrypt stored "
+                    "credentials with. Deleting or changing it locks every user out of them.",
                 },
+            },
+            "stringData": {"seed": seed},
+        })
+        if status == 201:
+            log.info("nebi: created Secret %s/%s", namespace, _NEBI_SEED_SECRET)
+            return seed
+        if status != 409:
+            raise RuntimeError(f"creating Secret {namespace}/{_NEBI_SEED_SECRET}: HTTP {status}")
+    raise RuntimeError(f"Secret {namespace}/{_NEBI_SEED_SECRET} could be neither read nor created")
+
+
+def _nebi_secrets_seed():
+    """The secret every user's Nebi key is derived from, or "" when there is none.
+
+    NEBI_SECRETS_SEED in the hub's environment when a deployer manages it,
+    else a Secret the hub creates once in its own namespace. Not one of the
+    hub's own keys: the chart generates those when it is rendered, so under
+    Argo CD they change at a sync, and Nebi refuses what it stored under
+    another key.
+    """
+    global _nebi_seed
+    if not _nebi_seed:
+        seed = os.environ.get("NEBI_SECRETS_SEED", "")
+        if seed and len(seed) < 32:
+            log.error("nebi: NEBI_SECRETS_SEED is shorter than 32 characters, not used")
+            return ""
+        try:
+            _nebi_seed = seed or _read_or_create_nebi_seed()
+        except Exception:
+            log.exception("nebi: no seed for users' Nebi keys")
+            return ""
+    return _nebi_seed
+
+
+def _nebi_secrets_key(username):
+    """The key a user's Nebi encrypts its stored credentials with, or "".
+
+    A pod has no keyring, so Nebi keeps the server token and registry
+    credentials in a file in the user's home, encrypted with NEBI_SECRETS_KEY.
+    The key must be the same at every spawn: Nebi refuses a file written
+    with another key. So it is derived from a seed that never changes
+    (_nebi_secrets_seed) and the user's name. It protects the file at rest;
+    inside the pod the user can read both, as they can any credential of
+    their own.
+    """
+    import hashlib
+    import hmac
+
+    seed = _nebi_secrets_seed()
+    if not seed:
+        return ""
+    return hmac.new(seed.encode(), f"nebi-secrets:{username}".encode(), hashlib.sha256).hexdigest()
+
+
+def _nebi_pre_spawn_hook(spawner):
+    """Give the pod what its Nebi needs to hold credentials, and an app its environment.
+
+    Nothing is fetched here: the pod asks the hub for the user's token itself
+    (NEBI_SERVER_TOKEN_HELPER), when it starts and whenever the token is
+    about to expire. Non-fatal: if any step fails, the pod still spawns.
+    """
+    try:
+        secrets_key = _nebi_secrets_key(spawner.user.name)
+        if secrets_key:
+            spawner.environment = {**spawner.environment, "NEBI_SECRETS_KEY": secrets_key}
+        else:
+            log.warning(
+                "nebi: no seed to derive NEBI_SECRETS_KEY from; Nebi for %s cannot "
+                "store its server connection or registry credentials", spawner.user.name,
             )
+
+        if not _nebi_server_configured:
+            return
+
+        # If a Nebi project is selected (via the jhub-apps environment
+        # selector), import it from the server into the pod's own directory.
+        project = getattr(spawner, "user_options", {}).get("conda_env", "")
+        if not project:
+            return
+        if "{" in project or "}" in project:
+            log.warning("nebi: project name %r for %s has a brace, ignoring", project, spawner.user.name)
+            return
+        log.info(
+            "Adding nebi-import init container for project %s (user %s)",
+            project, spawner.user.name,
+        )
+        _add_workspace_build_container(
+            spawner,
+            name="nebi-import",
+            fetch=_IMPORT_SERVER_PROJECT,
+            env={
+                "WORKSPACE_NAME": project,
+                "NEBARI_NEBI_SERVER_URL": nebi_remote_url,
+                "NEBI_SERVER_TOKEN_HELPER": _NEBI_TOKEN_HELPER,
+                # What the helper asks the hub with: this server's own token,
+                # which JupyterHub made before this hook runs.
+                "JUPYTERHUB_API_URL": spawner.hub.api_url,
+                "JUPYTERHUB_API_TOKEN": spawner.api_token,
+            },
+        )
     except Exception:
-        log.exception("Nebi auto-auth failed for %s (pod will still spawn)", spawner.user.name)
+        log.exception("Nebi setup failed for %s (pod will still spawn)", spawner.user.name)
+
+
+# Connects the app pod's own Nebi to the server as the user, and imports the
+# selected project into the current directory under the server's name, the
+# name jhub-app-proxy looks up. No braces: KubeSpawner runs str.format over it
+# (see _add_workspace_build_container).
+_IMPORT_SERVER_PROJECT = (
+    f'{_NEBI_TOKEN_HELPER} | nebi server connect "$NEBARI_NEBI_SERVER_URL" --token-stdin && '
+    'nebi import --from-server "$WORKSPACE_NAME" --path .'
+)
 
 
 # ---------------------------------------------------------------------------
@@ -931,8 +955,8 @@ def _add_workspace_build_container(spawner, name, fetch, env, mounts=()):
     """Add an init container that fetches one workspace and builds its environment.
 
     `fetch` is a shell command, run in the empty workspace directory, that
-    puts pixi.toml (and pixi.lock) there and registers the directory with
-    nebi. Anything chosen by the user reaches it through `env`, never as part
+    puts pixi.toml and pixi.lock there and makes the directory a Nebi project
+    of the pod's own Nebi. Anything chosen by the user reaches it through `env`, never as part
     of the command text. The environment is installed here so jhub-app-proxy's
     `pixi run` does not have to build it inside the app's ready-check window.
 
@@ -945,12 +969,15 @@ def _add_workspace_build_container(spawner, name, fetch, env, mounts=()):
     """
     _use_private_nebi_env_dir(spawner)
 
-    container_env = {"HOME": _NEBI_ENV_DIR, "NEBI_DATA_DIR": _NEBI_ENV_DIR, **env}
-    container_mounts = [
-        {"name": "nebi-bin", "mountPath": "/usr/local/bin/nebi", "subPath": "nebi"},
-        {"name": "nebi-env", "mountPath": _NEBI_ENV_DIR},
-        *mounts,
-    ]
+    container_env = {
+        "HOME": _NEBI_ENV_DIR,
+        "NEBI_DATA_DIR": _NEBI_ENV_DIR,
+        "NEBI_SECRETS_KEY": spawner.environment["NEBI_SECRETS_KEY"],
+        **env,
+    }
+    container_mounts = [{"name": "nebi-env", "mountPath": _NEBI_ENV_DIR}, *mounts]
+    if any(volume["name"] == "nebi-bin" for volume in spawner.volumes):
+        container_mounts.append(dict(_NEBI_BIN_MOUNT))
     trust_env, trust_mounts = _org_ca_for_init_container()
     container_env.update(trust_env)
     container_mounts += trust_mounts
@@ -969,20 +996,27 @@ def _use_private_nebi_env_dir(spawner):
     """Give the app pod its own emptyDir for the workspace and nebi database.
 
     NEBI_DATA_DIR points every nebi process in the pod, jhub-app-proxy's
-    workspace lookup included, at the database in that directory.
+    project lookup included, at the database in that directory. It lives as
+    long as the pod, so the key for what it stores is the pod's own, not the
+    user's (_nebi_secrets_key): the app holds nothing of the user's home.
     """
+    import secrets
     spawner.volumes = list(spawner.volumes) + [{"name": "nebi-env", "emptyDir": {}}]
     spawner.volume_mounts = list(spawner.volume_mounts) + [
         {"name": "nebi-env", "mountPath": _NEBI_ENV_DIR},
     ]
-    spawner.environment = {**spawner.environment, "NEBI_DATA_DIR": _NEBI_ENV_DIR}
+    spawner.environment = {
+        **spawner.environment,
+        "NEBI_DATA_DIR": _NEBI_ENV_DIR,
+        "NEBI_SECRETS_KEY": secrets.token_hex(32),
+    }
 
 
 def _org_ca_for_init_container():
     """Return the (env, volume mounts) an init container needs to trust the org CA.
 
     Empty when the org CA bundle is not enabled. When it is, the container's
-    own egress (`nebi pull` over HTTPS, `pixi install` from PyPI/conda) goes
+    own egress (`nebi import` over HTTPS, `pixi install` from PyPI/conda) goes
     through the inspecting proxy too. _setup_trust_bundle ran first (see
     _pre_spawn_hook ordering), so the ca-merged volume exists and
     merge-ca-bundle precedes this in init-container order, leaving the merged
@@ -1006,14 +1040,19 @@ def _workspace_build_script(fetch):
         f"mkdir -p {_NEBI_ENV_WORKSPACE} && cd {_NEBI_ENV_WORKSPACE} && "
         f"{fetch} && "
         "pixi install && "
-        f"chmod -R a+rw {_NEBI_ENV_DIR}/nebi.db* || "
-        "echo \"WARNING: could not prepare the workspace environment for $WORKSPACE_NAME\""
+        # Nebi's own files, not the environment: the app's container may run
+        # as another user than this one.
+        f"for f in {_NEBI_ENV_DIR}/* {_NEBI_ENV_DIR}/.[!.]*; do "
+        f'if [ -e "$f" ] && [ "$f" != {_NEBI_ENV_WORKSPACE} ]; then chmod -R a+rwX "$f"; fi; '
+        "done || "
+        "echo \"WARNING: could not prepare the environment for $WORKSPACE_NAME\""
     )
 
 
-# With no Nebi server the environment selector offers the user's own
-# workspaces, each as the directory that holds its pixi.toml (see
-# 03-nebi-envs.py, which shares this switch).
+# With a Nebi server the environment selector offers the server's projects,
+# by name. With none it offers the user's own projects, each as the directory
+# that holds its pixi.toml (see 03-nebi-envs.py, which shares these switches).
+_nebi_server_configured = bool(nebi_remote_url and get_chart_config("nebi-internal-url"))
 _local_nebi_workspaces = not get_chart_config("nebi-internal-url")
 
 # Where a user's workspaces can live: the home, and the workspace volume the
@@ -1035,15 +1074,17 @@ def _local_workspace_dir(selection):
     return path
 
 
-# Copies the selected workspace's two files into the app's own directory and
-# registers the copy under the selection's last path segment, the name
-# jhub-app-proxy looks up. No braces: KubeSpawner runs str.format over it (see
-# _add_workspace_build_container).
+# Copies the selected project's two files into the app's own directory and
+# makes the copy a project of the pod's Nebi under the selection's last path
+# segment, the name jhub-app-proxy looks up. `pixi lock` writes the lockfile
+# when the source has none and leaves an up-to-date one alone; Nebi adopts a
+# directory only with a lockfile that matches its manifest. No braces:
+# KubeSpawner runs str.format over it (see _add_workspace_build_container).
 _COPY_LOCAL_WORKSPACE = (
     'cp "$WORKSPACE_DIR/pixi.toml" . && '
     'if [ -f "$WORKSPACE_DIR/pixi.lock" ]; then cp "$WORKSPACE_DIR/pixi.lock" .; fi && '
-    'pixi workspace name set "$WORKSPACE_NAME" && '
-    "nebi init"
+    "pixi lock && "
+    'nebi project create "$WORKSPACE_NAME" --adopt . --description "App environment"'
 )
 
 
@@ -1388,7 +1429,7 @@ async def _ensure_workspace_pvc(spawner):
 # Pre-spawn hook orchestrator
 # ---------------------------------------------------------------------------
 # Chains the independent concerns: 
-# 1. Nebi auto-auth
+# 1. Nebi (credentials key, app environment)
 # 2. workspace PVC
 # 3. Resolve groups
 # 5. shared storage mounts
@@ -1397,15 +1438,14 @@ async def _ensure_workspace_pvc(spawner):
 # Each is implemented as its own focused function above. The orchestrator always
 # runs so NSS wrapper is active even without Nebi/shared.
 
-_nebi_auth_configured = bool(nebi_remote_url and get_chart_config("nebi-internal-url"))
 log.info(
-    "pre-spawn: Nebi auth configured=%s, shared storage enabled=%s, mount prefix=%s",
-    _nebi_auth_configured, shared_storage_enabled, shared_storage_mount_prefix,
+    "pre-spawn: Nebi server configured=%s, shared storage enabled=%s, mount prefix=%s",
+    _nebi_server_configured, shared_storage_enabled, shared_storage_mount_prefix,
 )
 
 
 async def _pre_spawn_hook(spawner):
-    """Orchestrate all pre-spawn setup: Nebi auth, shared storage, NSS wrapper."""
+    """Orchestrate all pre-spawn setup: Nebi, shared storage, NSS wrapper."""
     username = spawner.user.name
     log.info("pre-spawn: starting hook for user %s", username)
 
@@ -1424,9 +1464,9 @@ async def _pre_spawn_hook(spawner):
 
     # 1. Enterprise CA bundle (non-fatal). Off by default; on only when the
     #    cluster runs trust-manager and the deployer/operator enables it. Runs
-    #    BEFORE Nebi auto-auth so the merge-ca-bundle init container is appended
-    #    (and thus executes) before nebi-pull, and so the ca-merged volume
-    #    exists when nebi-pull mounts it. The non-fatal guard lives here at the
+    #    BEFORE the Nebi step so the merge-ca-bundle init container is appended
+    #    (and thus executes) before nebi-import, and so the ca-merged volume
+    #    exists when nebi-import mounts it. The non-fatal guard lives here at the
     #    call site (unlike Nebi, which guards inside _nebi_pre_spawn_hook) since
     #    _setup_trust_bundle is synchronous.
     if _trust_bundle_enabled:
@@ -1440,12 +1480,9 @@ async def _pre_spawn_hook(spawner):
     else:
         log.debug("trust-bundle: disabled, skipping CA merge for %s", username)
 
-    # 2. Nebi auto-auth (non-fatal)
-    if _nebi_auth_configured:
-        log.debug("pre-spawn: running Nebi auto-auth for %s", username)
-        await _nebi_pre_spawn_hook(spawner)
-    else:
-        log.debug("pre-spawn: Nebi auto-auth not configured, skipping")
+    # 2. Nebi: the key for its stored credentials, and the import of an
+    #    app's server project (non-fatal)
+    _nebi_pre_spawn_hook(spawner)
 
     # 2. Workspace PVC — per-user RWO (non-fatal)
     log.debug("pre-spawn: ensuring workspace PVC for %s", username)
