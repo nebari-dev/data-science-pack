@@ -10,9 +10,10 @@ flowchart TB
     User(["Browser"]) --> Proxy["proxy\n(configurable-http-proxy)"]
     Proxy --> Hub["hub\n(JupyterHub)"]
     Proxy --> Apps["jhub-apps\n(service)"]
-    Hub -->|"spawn: token exchange"| Nebi["nebi-pack\n(namespace: nebi)"]
     Hub --> Pod["user pod\n(notebook / jhub-app)"]
-    Pod -->|"init container copies nebi binary"| Nebi
+    Pod -->|"asks for the user's Keycloak token"| Hub
+    Pod -->|"Nebi client: push, pull, import\nas the user"| Nebi["nebi-pack\n(namespace: nebi)"]
+    Hub -->|"lists projects for the app form"| Nebi
     Pod --> Shared[("/shared/&lt;group&gt;\nRWX volume")]
 ```
 
@@ -25,14 +26,17 @@ flowchart TB
   data science applications (Streamlit, Panel, custom commands) alongside
   plain notebooks.
 - **user pods** — spawned per-user notebook servers or jhub-apps. An init
-  container copies the `nebi` binary from the `nebi.image` into the pod so
-  its version is controlled at deploy time rather than baked into the
-  JupyterLab image.
-- **nebi-pack** — deployed separately (its own Helm chart, own namespace).
-  At spawn time the hub's `pre_spawn_hook` calls Nebi's
-  `/api/v1/auth/session` endpoint to exchange the user's Keycloak token; a
+  container copies the Nebi client (`nebi` and `nebi-web`) from the
+  `nebi.image` into the pod so its version is controlled at deploy time
+  rather than baked into the JupyterLab image.
+- **nebi-pack** — the Nebi team server, deployed separately (its own Helm
+  chart, own namespace). It accepts the user's own Keycloak access token:
+  the hub's Keycloak client carries the Nebi audience scope, the hub hands
+  the token to the user's pod (`/hub/api/nebi/server-token`), and the Nebi
+  client in the pod connects with it. Nobody signs in twice. A
   `NetworkPolicy` opens hub → nebi egress on `nebi.port` (default `8460`)
-  only when `nebi.internalURL` and `nebi.namespace` are set.
+  only when `nebi.internalURL` and `nebi.namespace` are set; the hub uses it
+  to list the server's projects for the jhub-apps form.
 
 ## Nebari Operator integration
 

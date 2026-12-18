@@ -28,8 +28,8 @@ keycloak:
   hostname: ""
   # Realm name; matches the standard Nebari operator setup.
   realm: nebari
-  # In-cluster bitnami/keycloakx service host:port. Used by the hub <-> nebi
-  # token-exchange path when keycloak.hostname is empty.
+  # In-cluster bitnami/keycloakx service host:port. Used for the hub's token
+  # calls to Keycloak when keycloak.hostname is empty.
   serviceHost: "keycloak-keycloakx-http.keycloak.svc.cluster.local:8080"
   # OPTIONAL split-horizon OIDC. When set, the hub uses this base URL for the
   # backchannel legs (``token_url`` and ``userdata_url``) while the browser
@@ -38,7 +38,7 @@ keycloak:
   #
   # Needed on private-VPC clusters where in-cluster CoreDNS does NOT resolve
   # the external Keycloak hostname — the hub pod can't reach ``hostname`` at
-  # all, so token exchange over the primary URL fails. Setting this to the
+  # all, so the token calls over the primary URL fail. Setting this to the
   # in-cluster URL (e.g. ``http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080``)
   # keeps the browser legs on ``hostname`` (where the browser can resolve it)
   # while the backchannel legs go direct to the in-cluster Service (which

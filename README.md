@@ -74,31 +74,6 @@ make down
 
 See `values.yaml` for all configuration options. The chart wraps the [JupyterHub Helm chart](https://z2jh.jupyter.org/) - all `jupyterhub.*` values are passed through.
 
-### Nebi Registries
-
-Admins can provision OCI registries for every user's nebi instance via
-`nebi.registries`. Only public (unauthenticated) registries are supported;
-entries carry no credentials:
-
-```yaml
-nebi:
-  registries:
-    - name: acme-registry
-      url: registry.acme.com
-      namespace: acme-envs
-      default: true
-```
-
-Each entry follows nebi's own `registries.entries` schema (`name`, `url`,
-`namespace`, `default`) and is rendered into a ConfigMap mounted into user
-pods, so entries are locked in the UI rather than editable per-user.
-
-Set `nebi.seedDefaultRegistry: false` to remove the built-in
-`quay.io/nebari_environments` registry that nebi seeds by default.
-
-Both settings only take effect for user servers started after the hub pod
-restarts, since the mount wiring lives in the hub ConfigMap.
-
 ## Shared Storage
 
 Per-group shared directories (`/shared/<group>` in every user pod) need a
@@ -179,7 +154,7 @@ Administrator guides:
 - [Server profiles](https://packs.nebari.dev/data-science-pack/server-profiles/) - sizing
   JupyterLab servers and gating profiles by group.
 - [Nebi integration](https://packs.nebari.dev/data-science-pack/nebi-integration/) - images,
-  OIDC clients, token exchange, registries.
+  OIDC clients, the single sign-in.
 - [MLflow integration](https://packs.nebari.dev/data-science-pack/mlflow-integration/) -
   letting notebooks log experiments to MLflow.
 

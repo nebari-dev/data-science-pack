@@ -23,7 +23,7 @@ Sections marked *derived* fall back to a value computed from `keycloak.hostname`
 ### Split-horizon OIDC
 
 `backchannelURL` exists for private-VPC clusters where in-cluster CoreDNS cannot resolve the
-external Keycloak hostname. The hub pod cannot reach `hostname` at all, so token exchange
+external Keycloak hostname. The hub pod cannot reach `hostname` at all, so the token calls
 over the primary URL fails.
 
 Set it to the in-cluster URL and the hub uses it for the backchannel legs (`token_url`,
@@ -153,17 +153,16 @@ Admin guide: [Nebi integration](/nebi-integration/).
 
 | Field | Default | What it does |
 |---|---|---|
-| `nebi.image.repository` | `quay.io/nebari/nebi` | Binary copied into user pods by an init container. |
-| `nebi.image.tag` | `sha-5ca877a` | Pinned per chart release. Must be ≥ v0.15 for `jupyterlab-launchpad` (≥ 1.1.1) to receive `nebi:job-completed`; older nebi never sends it and kernel refresh silently falls back to the ~61s poll. Empty disables the init container. |
+| `nebi.image.repository` | `quay.io/nebari/nebi-web` | Image the `nebi` CLI and `nebi-web` are copied from into user pods by an init container. |
+| `nebi.image.tag` | `sha-456fc77` | Pinned per chart release: a build of Nebi's `ux-rework-dev` branch. Must match the server nebi-pack deploys. |
 | `nebi.image.pullPolicy` | `IfNotPresent` | — |
-| `nebi.remote.enabled` | `true` | Set `false` when nebi-pack is not deployed. Turns off the token exchange and the Nebi card; the jhub-apps environment selector then lists the user's local Nebi workspaces, and an app builds its own copy of the selected one. Restart the hub after changing it. |
-| `nebi.remoteURL` | `""` *(derived)* | Browser-facing Nebi URL, used for the OIDC redirect. |
-| `nebi.internalURL` | `""` *(derived)* | In-cluster URL for the token-exchange path. |
-| `nebi.namespace` | `nebi` | Where nebi-pack runs; drives the NetworkPolicy and derived URL. |
+| `nebi.remote.enabled` | `true` | Set `false` when nebi-pack is not deployed. Turns off the automatic server connection and the Nebi card; the app form then lists the user's local projects. |
+| `nebi.remoteURL` | `""` *(derived)* | External Nebi URL: what each user's Nebi connects to, and where the launcher card points. |
+| `nebi.internalURL` | `""` *(derived)* | In-cluster URL the hub lists the server's projects through. |
+| `nebi.namespace` | `nebi` | Where nebi-pack runs; drives the NetworkPolicy, the derived URL and the derived Nebi OIDC client ID. |
 | `nebi.releaseName` | `nebi-pack` | Drives the derived Nebi OIDC client ID. |
+| `nebi.audienceScope` | `""` *(derived)* | Keycloak client scope that puts the Nebi client ID in a token's `aud`; added to `nebariapp.auth.scopes`. Default `<client ID>-audience`. |
 | `nebi.port` | `8460` | Used in the hub→Nebi egress rule. |
-| `nebi.seedDefaultRegistry` | `true` | Seed `quay.io/nebari_environments` in each user's Nebi. |
-| `nebi.registries` | `[]` | Admin-provisioned public OCI registries. |
 
 ## `rbac.bootstrap`
 
@@ -201,13 +200,13 @@ always win.
 | Field | Default | What it does |
 |---|---|---|
 | `external-url` | `""` *(derived)* | Hub bind hostname. |
-| `nebi-image` | `""` *(derived)* | `repository:tag` copied into user pods. |
+| `nebi-image` | `""` *(derived)* | `repository:tag` of the nebi-web image copied into user pods. |
 | `nebi-image-pull-policy` | `IfNotPresent` | — |
 | `image-variants` | `{}` | Per-variant image overrides for `image-variant: <name>` profiles. Default derivation is `<singleuser.image.name>-<name>:<tag>` — see [Server profiles](/server-profiles/#gpu-profiles). |
 | `jhub-app-proxy-version` | `v0.2.3` | Installed at app-spawn time. Must be ≥ v0.2.3 for apps to run inside a Nebi (pixi) environment; older versions only activate conda and fall back to the base env. |
 | `nebi-remote-url` | `""` *(derived)* | Browser-facing Nebi URL. |
 | `nebi-internal-url` | `""` *(derived)* | In-cluster Nebi URL. |
-| `keycloak-token-url` | `""` *(derived)* | Token endpoint for hub↔Nebi exchange. |
+| `keycloak-token-url` | `""` *(derived)* | Token endpoint the hub refreshes a user's access token at, for the Nebi server. |
 | `keycloak-backchannel-issuer-url` | `""` *(derived)* | Full backchannel issuer including `/realms/<realm>`. |
 | `nebi-client-id` | `""` *(derived)* | — |
 | `jupyterhub-client-id` | `""` *(derived)* | — |
