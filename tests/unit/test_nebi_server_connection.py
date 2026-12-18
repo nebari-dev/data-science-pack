@@ -51,6 +51,8 @@ def _load(custom=None, c=None):
     base.update(custom or {})
     sys.modules["z2jh"].get_config = lambda key, default=None: base.get(key, default)
     mod = load_config_module("01-spawner.py", inject_c=c or FakeConfig())
+    # 00-gateway-auth.py defines the authenticator; this stands in for it.
+    mod.__dict__["KeyCloakOAuthenticator"] = type("KeyCloakOAuthenticator", (), {"hub_handlers": []})
     for name in ("03-nebi-envs.py", "04-nebi-server-token.py"):
         exec(compile((CONFIG_DIR / name).read_text(), name, "exec"), mod.__dict__)
     return mod
@@ -308,7 +310,7 @@ def test_endpoint_scope_and_role_are_wired_when_a_server_is_configured():
     mod = _load(SERVER, c)
 
     assert mod.NEBI_TOKEN_SCOPE in c.JupyterHub.custom_scopes
-    assert c.JupyterHub.extra_handlers[0][0] == r"/api/nebi/server-token"
+    assert [route for route, _ in mod.KeyCloakOAuthenticator.hub_handlers] == [r"/api/nebi/server-token"]
     user_role = next(r for r in c.JupyterHub.load_roles if r["name"] == "user")
     assert f"{mod.NEBI_TOKEN_SCOPE}!user" in user_role["scopes"]
     assert "self" in user_role["scopes"]
@@ -329,10 +331,33 @@ def test_custom_scope_name_is_one_jupyterhub_accepts():
 def test_nothing_is_wired_without_a_server():
     c = FakeConfig()
     c.JupyterHub.load_roles = [{"name": "user", "scopes": ["self"]}]
-    _load({}, c)
+    mod_none = _load({}, c)
     assert c.JupyterHub.load_roles == [{"name": "user", "scopes": ["self"]}]
-    assert not hasattr(c.JupyterHub, "extra_handlers")
+    assert mod_none.KeyCloakOAuthenticator.hub_handlers == []
     assert not hasattr(c.KubeSpawner, "server_token_scopes")
+
+
+def test_server_token_keeps_the_server_roles_scopes():
+    mod = _load(SERVER)
+    # No hub database here: the built-in scopes of the role stand in.
+    scopes_ = mod.server_token_scopes(types.SimpleNamespace(db=None))
+    assert set(scopes_) == {
+        "users:activity!user", "access:servers!server", f"{mod.NEBI_TOKEN_SCOPE}!user",
+    }
+
+
+def test_the_authenticator_serves_the_handlers_added_to_it():
+    """00-gateway-auth.py: what later files append is registered with the hub."""
+    pytest.importorskip("oauthenticator")
+    auth = load_config_module("00-gateway-auth.py")
+    marker = (r"/api/example", object)
+    auth.KeyCloakOAuthenticator.hub_handlers = [marker]
+    try:
+        handlers = auth.KeyCloakOAuthenticator().get_handlers(None)
+    finally:
+        auth.KeyCloakOAuthenticator.hub_handlers = []
+    assert marker in handlers
+    assert any(route.endswith("oauth_callback") for route, *_ in handlers)
 
 
 # --- the app form's list of server projects -----------------------------------

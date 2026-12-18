@@ -17,14 +17,14 @@ Sections marked *derived* fall back to a value computed from `keycloak.hostname`
 |---|---|---|
 | `keycloak.hostname` | `""` | External Keycloak FQDN. The one field a fresh deploy needs; everything else derives from it. |
 | `keycloak.realm` | `nebari` | Realm name. |
-| `keycloak.serviceHost` | `keycloak-keycloakx-http.keycloak.svc.cluster.local:8080` | In-cluster Keycloak service, used for the hub↔Nebi token exchange when `hostname` is empty. |
+| `keycloak.serviceHost` | `keycloak-keycloakx-http.keycloak.svc.cluster.local:8080` | In-cluster Keycloak service, used for the hub's token calls to Keycloak when `hostname` is empty. |
 | `keycloak.backchannelURL` | `""` | Split-horizon OIDC — see below. |
 
 ### Split-horizon OIDC
 
 `backchannelURL` exists for private-VPC clusters where in-cluster CoreDNS cannot resolve the
 external Keycloak hostname. The hub pod cannot reach `hostname` at all, so the token calls
-over the primary URL fails.
+over the primary URL fail.
 
 Set it to the in-cluster URL and the hub uses it for the backchannel legs (`token_url`,
 `userdata_url`) while the browser keeps using `hostname` for authorize and end-session. The

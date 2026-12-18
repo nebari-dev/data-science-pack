@@ -79,28 +79,23 @@ async def nebi_token_for(user, refresh, nebi_client_id):
 
 
 def server_token_scopes(spawner):
-    """The scopes of a server's API token: the `server` role's, and
-    NEBI_TOKEN_SCOPE when its owner holds it.
+    """The scopes of a server's API token: the `server` role's, as when
+    nothing is asked for, and NEBI_TOKEN_SCOPE for its owner.
 
-    JupyterHub refuses to start a server whose token asks for a scope its
-    owner does not hold, so a user without the scope (a deployment that
-    replaced the `user` role) gets a server without it, not a failed spawn.
+    JupyterHub leaves out a scope the owner does not hold, so a user without
+    it (a deployment that replaced the `user` role) gets a server whose Nebi
+    is not connected, not a failed spawn.
     """
-    wanted = list(_SERVER_ROLE_SCOPES)
+    scopes = list(_SERVER_ROLE_SCOPES)
     try:
-        from jupyterhub.scopes import get_scopes_for
+        from jupyterhub import orm
 
-        held = get_scopes_for(spawner.user.orm_user)
-        if any(s == NEBI_TOKEN_SCOPE or s.startswith(NEBI_TOKEN_SCOPE + "!") for s in held):
-            wanted.append(f"{NEBI_TOKEN_SCOPE}!user")
-        else:
-            log.warning(
-                "nebi-token: %s does not hold %s; their Nebi will not be connected to the server",
-                spawner.user.name, NEBI_TOKEN_SCOPE,
-            )
+        role = orm.Role.find(spawner.db, "server")
+        if role is not None and role.scopes:
+            scopes = list(role.scopes)
     except Exception:
-        log.exception("nebi-token: could not read the scopes of %s", spawner.user.name)
-    return wanted
+        log.exception("nebi-token: could not read the `server` role, using its defaults")
+    return scopes + [f"{NEBI_TOKEN_SCOPE}!user"]
 
 
 def _handler_class():
@@ -134,16 +129,21 @@ def _handler_class():
 
 
 # In production `c` is injected by JupyterHub; the guard lets tests import
-# this file. _nebi_server_configured is set in 01-spawner.py.
+# this file. _nebi_server_configured is set in 01-spawner.py, and
+# KeyCloakOAuthenticator in 00-gateway-auth.py.
 try:
     c  # noqa: B018
 except NameError:
     pass
 else:
-    if _nebi_server_configured:
+    _authenticator = globals().get("KeyCloakOAuthenticator")
+    if not _nebi_server_configured:
+        log.info("nebi-token: no Nebi server configured, token endpoint disabled")
+    elif _authenticator is None:
+        log.warning("nebi-token: no Keycloak authenticator, token endpoint disabled")
+    else:
         # An unset traitlet reads as a lazy placeholder, not as a value.
         _scopes = getattr(c.JupyterHub, "custom_scopes", None)
-        _handlers = getattr(c.JupyterHub, "extra_handlers", None)
         c.JupyterHub.custom_scopes = {
             **(_scopes if isinstance(_scopes, dict) else {}),
             NEBI_TOKEN_SCOPE: {
@@ -160,9 +160,8 @@ else:
         else:
             log.warning("nebi-token: no `user` role in load_roles to extend with %s", NEBI_TOKEN_SCOPE)
         c.KubeSpawner.server_token_scopes = server_token_scopes
-        c.JupyterHub.extra_handlers = (_handlers if isinstance(_handlers, list) else []) + [
+        _authenticator.hub_handlers = [
+            *_authenticator.hub_handlers,
             (r"/api/nebi/server-token", _handler_class()),
         ]
         log.info("nebi-token: /hub/api/nebi/server-token enabled")
-    else:
-        log.info("nebi-token: no Nebi server configured, token endpoint disabled")
