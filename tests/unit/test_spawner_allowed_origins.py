@@ -1,10 +1,9 @@
-"""Tests for the nebi netguard origin allowlist in `01-spawner.py`.
+"""Tests for the origin nebi-web is told to accept, in `01-spawner.py`.
 
-nebi local mode rejects non-loopback Origin headers, which browsers send on
-the SPA's crossorigin asset requests, blanking the Nebi tile
-(https://github.com/nebari-dev/nebi/issues/489). The spawner must inject
-NEBI_SERVER_ALLOWED_ORIGINS with the hub's public origin when one is
-derivable, and must not set an empty origin otherwise.
+nebi-web answers only requests for its own loopback address unless it is told
+which origin embeds it. JupyterLab frames the Nebi tile from the hub's public
+origin, and jupyter-server-proxy passes the browser's Host and Origin on
+unchanged, so the spawner must set NEBI_WEB_ALLOWED_ORIGINS to that origin.
 """
 
 from __future__ import annotations
@@ -39,13 +38,13 @@ def _load_spawner_with_chart_config(c: FakeConfig, chart_values: dict):
 
 
 def test_allowed_origins_env_set_from_hub_host():
-    """The hub public origin must be allowlisted for nebi netguard
-    (https://github.com/nebari-dev/nebi/issues/489), or browsers get 403
-    on the SPA asset bundle."""
+    """nebi-web must be told the hub's public origin, which frames it and
+    which the browser names in Host and Origin, or it refuses every request
+    that comes through jupyter-server-proxy."""
     c = FakeConfig()
     _load_spawner_with_chart_config(c, {"external-url": "hub.example.com"})
     assert (
-        c.KubeSpawner.environment["NEBI_SERVER_ALLOWED_ORIGINS"]
+        c.KubeSpawner.environment["NEBI_WEB_ALLOWED_ORIGINS"]
         == "https://hub.example.com"
     )
 
@@ -54,4 +53,4 @@ def test_allowed_origins_env_absent_without_hub_host():
     """No derivable hub host (plain kind deploy): do not set an empty origin."""
     c = FakeConfig()
     _load_spawner_with_chart_config(c, {})
-    assert "NEBI_SERVER_ALLOWED_ORIGINS" not in c.KubeSpawner.environment
+    assert "NEBI_WEB_ALLOWED_ORIGINS" not in c.KubeSpawner.environment

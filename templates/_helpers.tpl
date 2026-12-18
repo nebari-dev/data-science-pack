@@ -50,17 +50,6 @@ Singleuser config ConfigMap name
 {{- end }}
 
 {{/*
-Nebi config ConfigMap name (admin-provisioned registries). Returns "" when
-the deployer customizes neither nebi.registries nor nebi.seedDefaultRegistry,
-so consumers can use emptiness as the single enable/disable signal.
-*/}}
-{{- define "nebari-data-science-pack.nebi-config" -}}
-{{- if or .Values.nebi.registries (not .Values.nebi.seedDefaultRegistry) -}}
-{{- printf "%s-nebi-config" (include "nebari-data-science-pack.name" .) -}}
-{{- end -}}
-{{- end }}
-
-{{/*
 Selector labels
 */}}
 {{- define "nebari-data-science-pack.selectorLabels" -}}
@@ -164,11 +153,13 @@ Empty when nebi.remote.enabled is false.
 {{- end -}}
 
 {{/*
-Nebi image reference (repository:tag). Empty when nebi.image.tag is not
-pinned — Python init-container code path stays a no-op.
+Nebi client image reference (repository:tag): the nebi-web image, which holds
+the `nebi` CLI and `nebi-web`. Empty when nebi.image.tag is not pinned — the
+Python init-container code path stays a no-op and the copies baked into the
+JupyterLab image run.
 */}}
 {{- define "nebari-data-science-pack.nebiImage" -}}
-{{- $repo := .Values.nebi.image.repository | default "quay.io/nebari/nebi" -}}
+{{- $repo := .Values.nebi.image.repository | default "quay.io/nebari/nebi-web" -}}
 {{- $tag := .Values.nebi.image.tag | default "" -}}
 {{- if $tag -}}
 {{- printf "%s:%s" $repo $tag -}}
@@ -225,9 +216,13 @@ URL and userinfo URL sit next to each other under one base.
 {{- end -}}
 
 {{/*
-OIDC client IDs follow nebari-operator's naming convention:
-  jupyterhub-<release>-<chart>  (hub's own client)
-  nebi-<release>-<chart>        (nebi service client, provisioned by nebi-pack)
+OIDC client IDs:
+  jupyterhub-<release>-<chart>   the hub's own client, provisioned by
+                                 nebari-operator under its naming convention
+  <nebi.namespace>-<nebi.releaseName>-nebari-nebi-pack-public
+                                 the Nebi server's client, registered by
+                                 nebi-pack. The server takes any token of the
+                                 realm whose `aud` names it.
 */}}
 {{- define "nebari-data-science-pack.hubClientID" -}}
 {{- $explicit := index .Values.jupyterhub.custom "jupyterhub-client-id" | default "" -}}
@@ -243,7 +238,24 @@ OIDC client IDs follow nebari-operator's naming convention:
 {{- if $explicit -}}
 {{- $explicit -}}
 {{- else -}}
-{{- printf "nebi-%s-nebari-nebi-pack" (.Values.nebi.releaseName | default "nebi-pack") -}}
+{{- printf "%s-%s-nebari-nebi-pack-public" (.Values.nebi.namespace | default "nebi") (.Values.nebi.releaseName | default "nebi-pack") -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The Keycloak client scope that puts the Nebi server's client ID in the `aud`
+of a token. nebi-pack creates it (keycloak.clientBootstrap.audienceScope,
+default `<client ID>-audience`); the hub's client takes it, so the access
+token the hub holds for a user is one the Nebi server accepts. Empty when no
+Nebi server is deployed alongside.
+*/}}
+{{- define "nebari-data-science-pack.nebiAudienceScope" -}}
+{{- if .Values.nebi.remote.enabled -}}
+{{- if .Values.nebi.audienceScope -}}
+{{- .Values.nebi.audienceScope -}}
+{{- else -}}
+{{- printf "%s-audience" (include "nebari-data-science-pack.nebiClientID" .) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 

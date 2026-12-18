@@ -204,21 +204,23 @@ def selector(monkeypatch, tmp_path):
 _RUNNING_LAB = {"name": "alice", "servers": {"": {"ready": True, "url": "/user/alice/"}}}
 
 
-def test_selector_offers_each_ready_workspace_as_its_directory(monkeypatch, selector):
+def test_selector_offers_each_project_as_its_directory(monkeypatch, selector):
     mod = selector
+    # The app builds its own environment from the two files, so a project
+    # that is not installed in JupyterLab is offered too.
     workspaces = [
-        {"name": "sales-dashboard", "status": "ready", "path": "/home/jovyan/sales-dashboard"},
-        {"name": "apptest", "status": "ready", "path": "/var/lib/nebi/workspaces/apptest-1f0c"},
-        {"name": "building", "status": "creating", "path": "/home/jovyan/building"},
-        {"name": "elsewhere", "status": "ready", "path": "/opt/elsewhere"},
-        {"name": "no-path", "status": "ready"},
+        {"name": "sales-dashboard", "state": "installed", "path": "/home/jovyan/sales-dashboard"},
+        {"name": "apptest", "state": "installed", "path": "/var/lib/nebi/workspaces/apptest-1f0c"},
+        {"name": "not-installed", "state": "not_installed", "path": "/home/jovyan/not-installed"},
+        {"name": "elsewhere", "state": "installed", "path": "/opt/elsewhere"},
+        {"name": "no-path", "state": "installed"},
     ]
 
     def fake_urlopen(request, timeout=None):
         if request.full_url.endswith("/tokens"):
             return _Response(json.dumps({"token": "user-token"}).encode())
-        assert request.full_url == "http://proxy-public/user/alice/nebi/api/v1/workspaces"
-        return _Response(json.dumps(workspaces).encode())
+        assert request.full_url == "http://proxy-public/user/alice/nebi/api/v1/projects"
+        return _Response(json.dumps({"projects": workspaces}).encode())
 
     monkeypatch.setattr(mod, "urlopen", fake_urlopen)
     monkeypatch.setenv("JUPYTERHUB_API_URL", "http://hub:8081/hub/api")
@@ -228,6 +230,7 @@ def test_selector_offers_each_ready_workspace_as_its_directory(monkeypatch, sele
     assert mod.get_local_nebi_environments(_RUNNING_LAB) == [
         "/home/jovyan/sales-dashboard",
         "/var/lib/nebi/workspaces/apptest-1f0c",
+        "/home/jovyan/not-installed",
     ]
 
 
@@ -270,10 +273,10 @@ def _fake_lab(monkeypatch, mod, workspaces_by_user):
         if request.full_url.endswith("/tokens"):
             return _Response(json.dumps({"token": "user-token"}).encode())
         for name, workspaces in workspaces_by_user.items():
-            if request.full_url == f"http://proxy-public/user/{name}/nebi/api/v1/workspaces":
+            if request.full_url == f"http://proxy-public/user/{name}/nebi/api/v1/projects":
                 if isinstance(workspaces, Exception):
                     raise workspaces
-                return _Response(json.dumps(workspaces).encode())
+                return _Response(json.dumps({"projects": workspaces}).encode())
         raise AssertionError(f"unexpected request {request.full_url}")
 
     monkeypatch.setattr(mod, "urlopen", fake_urlopen)
@@ -282,7 +285,7 @@ def _fake_lab(monkeypatch, mod, workspaces_by_user):
 
 
 def _workspace(path):
-    return {"name": path.rsplit("/", 1)[-1], "status": "ready", "path": path}
+    return {"name": path.rsplit("/", 1)[-1], "state": "installed", "path": path}
 
 
 def test_selector_offers_the_last_list_after_jupyterlab_stops(monkeypatch, selector):
@@ -336,11 +339,11 @@ def _fake_pod(monkeypatch, mod, answer):
 
     def fake_urlopen(request, timeout=None):
         asked.append(request.full_url)
-        assert request.full_url == "http://10.0.0.7:8888/user/alice/nebi/api/v1/workspaces"
+        assert request.full_url == "http://10.0.0.7:8888/user/alice/nebi/api/v1/projects"
         assert request.headers["Authorization"] == "token server-token"
         if isinstance(answer, Exception):
             raise answer
-        return _Response(json.dumps(answer).encode())
+        return _Response(json.dumps({"projects": answer}).encode())
 
     monkeypatch.setattr(mod, "urlopen", fake_urlopen)
     return asked

@@ -33,7 +33,7 @@ on:
         default: false
         type: boolean
       nebi_image:
-        description: "Nebi Docker image to copy binary from (e.g., quay.io/nebari/nebi:sha-abc). Leave empty to use GitHub release."
+        description: "nebi-web Docker image to copy the nebi and nebi-web binaries from (e.g., quay.io/nebari/nebi-web:sha-abc). Leave empty to use the image pinned in images/Dockerfile."
         required: false
         default: ""
         type: string

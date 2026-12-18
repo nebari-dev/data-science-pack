@@ -1,7 +1,9 @@
 import glob
+import json
 import mimetypes
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 # Browser rejects woff2 with "Failed to decode" if the server returns
@@ -20,8 +22,10 @@ if _skel.exists() and not _dest.exists():
     shutil.copy2(_skel, _dest)
 
 # jupyter-server-proxy configuration for Nebi
-# Launches `nebi serve` when the user clicks "Nebi" in the JupyterLab launcher.
-# jupyter-server-proxy picks a free port, starts the process, and proxies to it.
+# Launches `nebi-web`, Nebi's local web app, when the user clicks "Nebi" in
+# the JupyterLab launcher. jupyter-server-proxy picks a free port, starts the
+# process, and proxies to it. See "Embedding Nebi" in the Nebi docs for the
+# contract this follows.
 
 ICON_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
@@ -29,51 +33,87 @@ ICON_PATH = os.path.join(
     "nebi.svg",
 )
 
-# Build environment for nebi serve.
-# NEBI_REMOTE_URL is set by the JupyterHub spawner when a Nebi team server
-# is deployed alongside this pack. When present, the local Nebi instance
-# will auto-connect to the remote server using the user's Keycloak cookie.
-nebi_env = {
-    "NEBI_SERVER_BASE_PATH": "{base_url}nebi",
-    "NEBI_MODE": "local",
-    "NEBI_DATABASE_DSN": os.path.join(
-        os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")),
-        "nebi",
-        "nebi.db",
-    ),
-    "NEBI_STORAGE_WORKSPACES_DIR": "/var/lib/nebi/workspaces",
-}
-nebi_remote_url = os.environ.get("NEBI_REMOTE_URL", "")
-if nebi_remote_url:
-    nebi_env["NEBI_REMOTE_URL"] = nebi_remote_url
+# nebi-web, the `nebi` CLI and this proxy share one data directory: it holds
+# the database and owner.json, where the running nebi-web publishes its
+# session token.
+NEBI_DATA_DIR = Path(os.environ.get("NEBI_DATA_DIR") or Path.home() / ".local/share/nebi")
 
-nebi_auth_token = os.environ.get("NEBI_AUTH_TOKEN", "")
-if nebi_auth_token:
-    nebi_env["NEBI_AUTH_TOKEN"] = nebi_auth_token
+
+def _nebi_web_binary():
+    # The copy the chart's init container put in /opt/nebi/bin (the version
+    # the deployment pins), else the one baked into the image.
+    pinned = "/opt/nebi/bin/nebi-web"
+    return pinned if os.access(pinned, os.X_OK) else "/usr/local/libexec/nebi/nebi-web"
+
+
+def _nebi_request_headers():
+    """Called for each proxied request: add nebi-web's session token, read
+    anew from owner.json, as a bearer header.
+
+    Every other header goes on as the browser sent it. nebi-web tells the
+    hub's pages from other sites' by Host, Origin and Sec-Fetch-Site, so
+    they must not be overwritten here.
+    """
+    try:
+        token = json.loads((NEBI_DATA_DIR / "owner.json").read_text())["token"]
+    except (OSError, ValueError, KeyError):
+        token = ""
+    if not token:
+        # nebi-web has not published its address yet: send no token, and
+        # nebi-web refuses the request.
+        return {}
+    return {"Authorization": "Bearer " + token}
+
+
+def _nebi_command():
+    # {port} and {base_url} are templated by jupyter-server-proxy at launch.
+    # NEBI_WEB_ALLOWED_ORIGINS, the hub's public origin, and the other NEBI_*
+    # settings reach nebi-web through the pod environment, which
+    # jupyter-server-proxy children inherit.
+    return [
+        "/bin/sh", "-c",
+        # Connect to the Nebi team server first, in case JupyterLab's own
+        # attempt at startup failed: it must not run while nebi-web holds
+        # the data directory half started.
+        'nebi-autoconnect; exec "$0" --port "$1" --base-path "$2"',
+        _nebi_web_binary(), "{port}", "{base_url}nebi",
+    ]
+
+
+def _nebi_autoconnect():
+    """Connect the user's Nebi to the Nebi team server before anything uses it.
+
+    The hub supplies the user's Keycloak token, so there is no sign-in. Run
+    here, before the server takes requests, so the CLI in a terminal and the
+    kernel list see the connection without the Nebi tile ever being opened.
+    Failures are for the log only.
+    """
+    if not os.environ.get("NEBARI_NEBI_SERVER_URL"):
+        return
+    try:
+        result = subprocess.run(
+            ["nebi-autoconnect"], capture_output=True, text=True, timeout=60, check=False,
+        )
+        for line in result.stderr.splitlines():
+            print(line)
+    except (OSError, subprocess.SubprocessError) as err:
+        print(f"nebi-autoconnect did not run: {err}")
+
+
+_nebi_autoconnect()
 
 c.ServerApp.terminado_settings = {"shell_command": ["/bin/bash", "-l"]}
 c.ServerApp.kernel_spec_manager_class = "nb_nebi_kernels.NebiKernelSpecManager"
 
 c.ServerProxy.servers = {
     "nebi": {
-        "command": ["nebi", "serve", "--port", "{port}"],
-        "timeout": 20,
+        "command": _nebi_command(),
+        "timeout": 60,
+        # Send the full path: nebi-web serves under --base-path only.
         "absolute_url": True,
         "new_browser_tab": False,
-        "environment": nebi_env,
-        # jupyter-server-proxy forwards the browser's original Host and
-        # Origin headers (e.g. hub.example.com) unchanged to the proxied
-        # backend. nebi's local-mode listener only accepts loopback Host
-        # and, when present, loopback Origin headers (netguard). Host
-        # alone isn't enough: the initial page load has no Origin header
-        # and passes, but every fetch/XHR the Nebi frontend then makes
-        # DOES send Origin, so without this override those calls 403 and
-        # the app renders blank after the shell loads. Force both to
-        # loopback values.
-        "request_headers_override": {
-            "Host": "localhost:{port}",
-            "Origin": "http://localhost:{port}",
-        },
+        "environment": {"NEBI_DATA_DIR": str(NEBI_DATA_DIR)},
+        "request_headers_override": _nebi_request_headers,
         "launcher_entry": {
             "title": "Nebi",
             "enabled": True,

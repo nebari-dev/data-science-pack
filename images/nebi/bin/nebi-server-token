@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Print the user's access token for the Nebi team server.
+
+Nebi runs this (NEBI_SERVER_TOKEN_HELPER) when the token of its server
+connection is about to expire, and nebi-autoconnect runs it to connect. The
+hub holds the user's Keycloak sign-in, so it is asked, with the API token of
+this server:
+
+    GET $JUPYTERHUB_API_URL/nebi/server-token
+
+Standard library only: it must run whatever environment is active.
+"""
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+
+def main() -> int:
+    api_url = os.environ.get("JUPYTERHUB_API_URL", "").rstrip("/")
+    api_token = os.environ.get("JUPYTERHUB_API_TOKEN", "")
+    if not api_url or not api_token:
+        print("JUPYTERHUB_API_URL and JUPYTERHUB_API_TOKEN are not set: not in a JupyterHub server", file=sys.stderr)
+        return 1
+    request = urllib.request.Request(
+        f"{api_url}/nebi/server-token",
+        headers={"Authorization": f"token {api_token}"},
+    )
+    # The hub is in the cluster: never through a proxy from the environment.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=20) as response:
+            token = json.load(response).get("access_token", "")
+    except urllib.error.HTTPError as err:
+        detail = ""
+        try:
+            detail = json.load(err).get("message", "")
+        except (ValueError, AttributeError):
+            pass
+        print(f"JupyterHub answered {err.code}: {detail or err.reason}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as err:
+        print(f"could not ask JupyterHub for a Nebi server token: {err}", file=sys.stderr)
+        return 1
+    if not token:
+        print("JupyterHub gave no Nebi server token", file=sys.stderr)
+        return 1
+    print(token)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
