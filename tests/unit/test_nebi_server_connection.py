@@ -317,15 +317,22 @@ def test_endpoint_scope_and_role_are_wired_when_a_server_is_configured():
     assert c.KubeSpawner.server_token_scopes is mod.server_token_scopes
 
 
-def test_custom_scope_name_is_one_jupyterhub_accepts():
+def test_scope_is_defined_in_every_process_that_loads_the_config():
+    """jhub-apps loads the config in its own process and expands the scopes
+    of the user's token there; a custom scope that process never defined is a
+    KeyError, a 500 on every jhub-apps request."""
     from jupyterhub import scopes
 
-    mod = _load(SERVER)
-    scopes.define_custom_scopes({mod.NEBI_TOKEN_SCOPE: {"description": "test"}})
-    try:
-        assert mod.NEBI_TOKEN_SCOPE in scopes.scope_definitions
-    finally:
-        scopes.scope_definitions.pop(mod.NEBI_TOKEN_SCOPE, None)
+    scopes.scope_definitions.pop("custom:nebi:server-token", None)
+    c = FakeConfig()
+    c.JupyterHub.load_roles = [{"name": "user", "scopes": ["self"]}]
+    mod = _load(SERVER, c)
+
+    held = f"{mod.NEBI_TOKEN_SCOPE}!user=ada"
+    assert held in scopes.expand_scopes([held, "read:users:name!user=ada"])
+    # The hub defines custom_scopes itself at startup: the same definition
+    # again must not be refused as a redefinition.
+    scopes.define_custom_scopes(c.JupyterHub.custom_scopes)
 
 
 def test_nothing_is_wired_without_a_server():

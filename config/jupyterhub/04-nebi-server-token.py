@@ -143,13 +143,25 @@ else:
         log.warning("nebi-token: no Keycloak authenticator, token endpoint disabled")
     else:
         # An unset traitlet reads as a lazy placeholder, not as a value.
-        _scopes = getattr(c.JupyterHub, "custom_scopes", None)
-        c.JupyterHub.custom_scopes = {
-            **(_scopes if isinstance(_scopes, dict) else {}),
+        _scope_definition = {
             NEBI_TOKEN_SCOPE: {
                 "description": "Read the user's own access token for the Nebi server.",
             },
         }
+        _scopes = getattr(c.JupyterHub, "custom_scopes", None)
+        c.JupyterHub.custom_scopes = {
+            **(_scopes if isinstance(_scopes, dict) else {}),
+            **_scope_definition,
+        }
+        # jhub-apps loads this config in its own process and expands the
+        # scopes of the user's token there with jupyterhub.scopes, which
+        # knows a custom scope only once it is defined in that process: the
+        # hub does that from custom_scopes at startup, jhub-apps never does,
+        # and an undefined scope is a KeyError (a 500 on every jhub-apps
+        # request). Defining the same scope twice is allowed.
+        from jupyterhub.scopes import define_custom_scopes
+
+        define_custom_scopes(_scope_definition)
         # Extend, in place, the `user` role install_jhub_apps appended to
         # load_roles (see 02-jhub-apps.py for why not a second definition).
         _roles = getattr(c.JupyterHub, "load_roles", None)
