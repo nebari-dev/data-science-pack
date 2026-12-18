@@ -154,7 +154,7 @@ Admin guide: [Nebi integration](/nebi-integration/).
 | Field | Default | What it does |
 |---|---|---|
 | `nebi.image.repository` | `quay.io/nebari/nebi-web` | Image the `nebi` CLI and `nebi-web` are copied from into user pods by an init container. |
-| `nebi.image.tag` | `sha-456fc77` | Pinned per chart release: a build of Nebi's `ux-rework-dev` branch. Must match the server nebi-pack deploys. |
+| `nebi.image.tag` | `sha-62eb9ab` | Pinned per chart release: a build of Nebi's `ux-rework-dev` branch. Must match the server nebi-pack deploys. |
 | `nebi.image.pullPolicy` | `IfNotPresent` | — |
 | `nebi.remote.enabled` | `true` | Set `false` when nebi-pack is not deployed. Turns off the automatic server connection and the Nebi card; the app form then lists the user's local projects. |
 | `nebi.remoteURL` | `""` *(derived)* | External Nebi URL: what each user's Nebi connects to, and where the launcher card points. |

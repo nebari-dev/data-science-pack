@@ -87,7 +87,7 @@ That means the Nebi version is a deploy-time decision:
 nebi:
   image:
     repository: quay.io/nebari/nebi-web
-    tag: "sha-456fc77"
+    tag: "sha-62eb9ab"
     pullPolicy: IfNotPresent
 ```
 

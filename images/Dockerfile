@@ -116,7 +116,7 @@ ENV PATH=/opt/jupyterlab/.pixi/envs/${DEFAULT_ENV}/bin:${NVIDIA_PATH}:$PATH
 # start (nebi.image in values.yaml); the copies baked here are what runs when
 # that init container is turned off.
 # NEBI_IMAGE overrides the default, to bake another build.
-FROM ${NEBI_IMAGE:-quay.io/nebari/nebi-web:sha-456fc77} AS nebi-source
+FROM ${NEBI_IMAGE:-quay.io/nebari/nebi-web:sha-62eb9ab} AS nebi-source
 
 # ========== jupyterlab (base + nebi) ===========
 FROM jupyterlab-base AS jupyterlab

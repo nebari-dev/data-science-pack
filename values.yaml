@@ -275,7 +275,7 @@ nebi:
     # https://github.com/nebari-dev/nebi/pull/757), which has no release yet.
     # It must match the Nebi server nebi-pack deploys: the client and the
     # server before the rework do not talk to those after it.
-    tag: "sha-456fc77"
+    tag: "sha-62eb9ab"
     pullPolicy: IfNotPresent
   # Set enabled: false when no Nebi server (nebari-nebi-pack) is deployed
   # alongside this pack. remoteURL and internalURL then resolve to empty,
