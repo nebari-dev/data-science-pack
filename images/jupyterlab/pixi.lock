@@ -436,8 +436,8 @@ environments:
       - pypi: https://files.pythonhosted.org/packages/0d/a5/48cb7efb8b4718b1a4c0c331e3364a3a33f614ff0d6afd2b93ee883d3c47/hatchling-1.28.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/0f/73/bb1bc2529f852e7bf64a2dec885e89ff9f5cc7bbf6c9340eed30ff2c69c5/ruamel.yaml-0.18.16-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/11/bd/c35b56ffe2d9a99782a390515a4e0ea9616fb0cb25d7fa2dc1d52e6e1195/jupyterlab_gallery-0.6.3-py3-none-any.whl
+      - pypi: https://files.pythonhosted.org/packages/18/bd/84f00958b1152b042afbaaaf3bf46c12f7c05451cb6e85526b4714647c96/jhub_apps-2026.11.1-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/1e/d3/26bf1008eb3d2daa8ef4cacc7f3bfdc11818d111f7e2d0201bc6e3b49d45/annotated_doc-0.0.4-py3-none-any.whl
-      - pypi: https://files.pythonhosted.org/packages/1f/12/f39020e67c7130a3ce3a967c697ba5fd16839d57590112b9983eb973a601/jhub_apps-2026.8.1-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/29/1c/1b83ffb56adb76abe46df91439e9a613bba45e4612a4e6a7bbebca0b35bb/plotlydash_tornado_cmd-0.0.6-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/2c/1a/aff8bb287a4b1400f69e09a53bd65de96aa5cee5691925b38731c67fc695/click_default_group-1.2.4-py2.py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/32/52/e28dd251332de04e3817f3abfc7202e4c3c6b669c6258ae258fcd9ccb27a/nb_nebi_kernels-0.3-py3-none-any.whl
@@ -914,8 +914,8 @@ environments:
       - pypi: https://files.pythonhosted.org/packages/0d/a5/48cb7efb8b4718b1a4c0c331e3364a3a33f614ff0d6afd2b93ee883d3c47/hatchling-1.28.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/0f/73/bb1bc2529f852e7bf64a2dec885e89ff9f5cc7bbf6c9340eed30ff2c69c5/ruamel.yaml-0.18.16-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/11/bd/c35b56ffe2d9a99782a390515a4e0ea9616fb0cb25d7fa2dc1d52e6e1195/jupyterlab_gallery-0.6.3-py3-none-any.whl
+      - pypi: https://files.pythonhosted.org/packages/18/bd/84f00958b1152b042afbaaaf3bf46c12f7c05451cb6e85526b4714647c96/jhub_apps-2026.11.1-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/1e/d3/26bf1008eb3d2daa8ef4cacc7f3bfdc11818d111f7e2d0201bc6e3b49d45/annotated_doc-0.0.4-py3-none-any.whl
-      - pypi: https://files.pythonhosted.org/packages/1f/12/f39020e67c7130a3ce3a967c697ba5fd16839d57590112b9983eb973a601/jhub_apps-2026.8.1-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/29/1c/1b83ffb56adb76abe46df91439e9a613bba45e4612a4e6a7bbebca0b35bb/plotlydash_tornado_cmd-0.0.6-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/2c/1a/aff8bb287a4b1400f69e09a53bd65de96aa5cee5691925b38731c67fc695/click_default_group-1.2.4-py2.py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/32/52/e28dd251332de04e3817f3abfc7202e4c3c6b669c6258ae258fcd9ccb27a/nb_nebi_kernels-0.3-py3-none-any.whl
@@ -9182,15 +9182,10 @@ packages:
   - pytest-cov ; extra == 'test'
   - pytest-jupyter[server]>=0.6.0 ; extra == 'test'
   requires_python: '>=3.8'
-- pypi: https://files.pythonhosted.org/packages/1e/d3/26bf1008eb3d2daa8ef4cacc7f3bfdc11818d111f7e2d0201bc6e3b49d45/annotated_doc-0.0.4-py3-none-any.whl
-  name: annotated-doc
-  version: 0.0.4
-  sha256: 571ac1dc6991c450b25a9c2d84a3705e2ae7a53467b5d111c24fa8baabbed320
-  requires_python: '>=3.8'
-- pypi: https://files.pythonhosted.org/packages/1f/12/f39020e67c7130a3ce3a967c697ba5fd16839d57590112b9983eb973a601/jhub_apps-2026.8.1-py3-none-any.whl
+- pypi: https://files.pythonhosted.org/packages/18/bd/84f00958b1152b042afbaaaf3bf46c12f7c05451cb6e85526b4714647c96/jhub_apps-2026.11.1-py3-none-any.whl
   name: jhub-apps
-  version: 2026.8.1
-  sha256: 70abff98750c989086c78c142ff172640bd817e119e60e1f70f8677dc5c8b1ef
+  version: 2026.11.1
+  sha256: 0804cdb8d35495990a62c165c1f52fe795015ec77cc008d63557d33414b37ccf
   requires_dist:
   - bokeh
   - bokeh-root-cmd
@@ -9222,6 +9217,11 @@ packages:
   - streamlit ; extra == 'dev'
   - voila ; extra == 'dev'
   requires_python: '>=3.9'
+- pypi: https://files.pythonhosted.org/packages/1e/d3/26bf1008eb3d2daa8ef4cacc7f3bfdc11818d111f7e2d0201bc6e3b49d45/annotated_doc-0.0.4-py3-none-any.whl
+  name: annotated-doc
+  version: 0.0.4
+  sha256: 571ac1dc6991c450b25a9c2d84a3705e2ae7a53467b5d111c24fa8baabbed320
+  requires_python: '>=3.8'
 - pypi: https://files.pythonhosted.org/packages/29/1c/1b83ffb56adb76abe46df91439e9a613bba45e4612a4e6a7bbebca0b35bb/plotlydash_tornado_cmd-0.0.6-py3-none-any.whl
   name: plotlydash-tornado-cmd
   version: 0.0.6

@@ -25,5 +25,6 @@ pyjwt = ">=2.13.0,<3"
 [pypi-dependencies]
 nebari-jupyterhub-theme = "==2024.7.1"
 python-keycloak = "==0.26.1"
-# 2026.8.1 fixes app library filtering and adds banner support (jhub-apps PR 722/725).
-jhub-apps = "==2026.8.1"
+# 2026.11.1 fixes GHSA-gf5q-6mrf-qfgq (the user role no longer gets unfiltered
+# admin:auth_state) and GHSA-h854-v7m3-pqf4 (app-config-from-git file read).
+jhub-apps = "==2026.11.1"
