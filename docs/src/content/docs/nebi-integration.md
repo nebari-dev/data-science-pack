@@ -119,10 +119,12 @@ already holds for a user can be the user's credential for Nebi:
    default scope. Every access token Keycloak issues the hub then names the Nebi server in
    `aud`.
 2. **The hub hands the user's pod that token.** `GET /hub/api/nebi/server-token` returns
-   the user's current access token, refreshed first when it is about to expire. Only the
-   user's own servers may ask: the request needs the custom scope
-   `custom:nebi:server-token` for that user, which the `user` role and each server's own
-   API token hold. The OAuth tokens an app gets for its visitors do not hold it.
+   the user's current access token, refreshed first when it is about to expire. Only a
+   token that belongs to the user and may enter one of the user's own servers
+   (`access:servers`) may ask: each server's own API token, and the user's session. Such a
+   token can already open a terminal in the user's server and use Nebi there, so the API
+   gives it nothing new. The OAuth token a shared app gets for a visitor names the app's
+   server, not one of the visitor's, and is refused.
 3. **The pod connects Nebi with it.** When JupyterLab starts, `nebi-autoconnect` runs
    `nebi server connect <nebi URL> --token-stdin` with the token. Nebi then runs the same
    helper (`NEBI_SERVER_TOKEN_HELPER`) whenever the token is about to expire or the server
@@ -264,7 +266,7 @@ CA merge step is ordered before it, so the bundle is ready. See
 |---|---|
 | No Nebi tile, or it does not start | `kubectl -n data-science exec <user-pod> -- ls /opt/nebi/bin`: empty means `nebi.image.tag` is empty or the init container failed. The Jupyter server log has `nebi-web`'s own output. |
 | Nebi opens but is not connected to the server | In the pod: `nebi-server-token >/dev/null` says why the hub gave no token, and `nebi server status` says what Nebi holds. `nebi-autoconnect` connects again. |
-| The hub answers 403 to `nebi-server-token` | The server's API token lacks `custom:nebi:server-token`: the `user` role was replaced without it, or the hub was not restarted since the upgrade. |
+| The hub answers 403 to `nebi-server-token` | The token is not a user's, or may not enter a server of that user: the built-in `server` role was replaced without `access:servers!server`. |
 | The hub answers 503 to `nebi-server-token` | The hub log says which: the user has to sign in again, or the token's `aud` lacks the Nebi client ID (the hub's Keycloak client has no audience scope, or `nebi-client-id` does not match nebi-pack's client). |
 | Nebi server answers 401 to a token with the right `aud` | The issuer differs: nebi-pack's `auth.oidc.issuerURL` must be the issuer Keycloak writes in the hub's tokens. |
 | Empty environment dropdown in jhub-apps | `kubectl logs deploy/hub \| grep nebi-envs`. |

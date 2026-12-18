@@ -234,23 +234,32 @@ class _User:
         return self.auth_state
 
 
-def test_scope_must_cover_the_user():
+def test_token_must_be_able_to_enter_a_server_of_its_user():
     mod = _load(SERVER)
-    scope = mod.NEBI_TOKEN_SCOPE
-    assert mod.scope_covers_user({scope: {"user": {"alice"}}}, "alice")
-    assert not mod.scope_covers_user({scope: {"user": {"bob"}}}, "alice")
-    assert not mod.scope_covers_user({scope: {"server": {"alice/"}}}, "alice")
-    # An OAuth token an app holds for a visitor: access to the app, no more.
-    assert not mod.scope_covers_user({"access:servers": {"server": {"bob/app"}}}, "alice")
-    assert not mod.scope_covers_user({}, "alice")
-    assert not mod.scope_covers_user(None, "alice")
+    ok = mod.may_enter_own_server
+    # A server's own API token, default and named server.
+    assert ok({"access:servers": {"server": {"alice/"}}}, "alice")
+    assert ok({"access:servers": {"server": {"alice/app"}}}, "alice")
+    # The user's own session: every server of theirs.
+    assert ok({"access:servers": {"user": {"alice"}}}, "alice")
+    # An OAuth token somebody else's shared app holds for alice: that app only.
+    assert not ok({"access:servers": {"server": {"bob/app"}}}, "alice")
+    assert not ok({"access:servers": {"user": {"bob"}}}, "alice")
+    # A user whose name starts with alice's is not alice.
+    assert not ok({"access:servers": {"server": {"alice2/"}}}, "alice")
+    # A group filter is not resolved here: refused.
+    assert not ok({"access:servers": {"group": {"team"}}}, "alice")
+    # What a hub service gets for a visitor: who they are, no server.
+    assert not ok({"read:users:name": {"user": {"alice"}}}, "alice")
+    assert not ok({}, "alice")
+    assert not ok(None, "alice")
 
     from jupyterhub import scopes
-    assert mod.scope_covers_user({scope: scopes.Scope.ALL}, "alice")
+    assert ok({"access:servers": scopes.Scope.ALL}, "alice")
     # The real parser gives the shape this reads.
-    parsed = scopes.parse_scopes([f"{scope}!user=alice", "access:servers!server=alice/"])
-    assert mod.scope_covers_user(parsed, "alice")
-    assert not mod.scope_covers_user(parsed, "bob")
+    parsed = scopes.parse_scopes(["users:activity!user=alice", "access:servers!server=alice/"])
+    assert ok(parsed, "alice")
+    assert not ok(parsed, "bob")
 
 
 def test_usable_token_is_returned_without_a_refresh():
@@ -304,53 +313,23 @@ def test_token_without_the_audience_is_never_handed_out():
     assert asyncio.run(mod.nebi_token_for(user, refresh, NEBI_CLIENT)) == ("", 0)
 
 
-def test_endpoint_scope_and_role_are_wired_when_a_server_is_configured():
+def test_endpoint_is_wired_when_a_server_is_configured():
     c = FakeConfig()
     c.JupyterHub.load_roles = [{"name": "user", "scopes": ["self"]}]
     mod = _load(SERVER, c)
 
-    assert mod.NEBI_TOKEN_SCOPE in c.JupyterHub.custom_scopes
     assert [route for route, _ in mod.KeyCloakOAuthenticator.hub_handlers] == [r"/api/nebi/server-token"]
-    user_role = next(r for r in c.JupyterHub.load_roles if r["name"] == "user")
-    assert f"{mod.NEBI_TOKEN_SCOPE}!user" in user_role["scopes"]
-    assert "self" in user_role["scopes"]
-    assert c.KubeSpawner.server_token_scopes is mod.server_token_scopes
-
-
-def test_scope_is_defined_in_every_process_that_loads_the_config():
-    """jhub-apps loads the config in its own process and expands the scopes
-    of the user's token there; a custom scope that process never defined is a
-    KeyError, a 500 on every jhub-apps request."""
-    from jupyterhub import scopes
-
-    scopes.scope_definitions.pop("custom:nebi:server-token", None)
-    c = FakeConfig()
-    c.JupyterHub.load_roles = [{"name": "user", "scopes": ["self"]}]
-    mod = _load(SERVER, c)
-
-    held = f"{mod.NEBI_TOKEN_SCOPE}!user=ada"
-    assert held in scopes.expand_scopes([held, "read:users:name!user=ada"])
-    # The hub defines custom_scopes itself at startup: the same definition
-    # again must not be refused as a redefinition.
-    scopes.define_custom_scopes(c.JupyterHub.custom_scopes)
+    # No custom scope and no change to the roles or to the server's token:
+    # jhub-apps fails on a custom scope in a user's token.
+    assert c.JupyterHub.load_roles == [{"name": "user", "scopes": ["self"]}]
+    assert not hasattr(c.JupyterHub, "custom_scopes")
+    assert not hasattr(c.KubeSpawner, "server_token_scopes")
 
 
 def test_nothing_is_wired_without_a_server():
     c = FakeConfig()
-    c.JupyterHub.load_roles = [{"name": "user", "scopes": ["self"]}]
     mod_none = _load({}, c)
-    assert c.JupyterHub.load_roles == [{"name": "user", "scopes": ["self"]}]
     assert mod_none.KeyCloakOAuthenticator.hub_handlers == []
-    assert not hasattr(c.KubeSpawner, "server_token_scopes")
-
-
-def test_server_token_keeps_the_server_roles_scopes():
-    mod = _load(SERVER)
-    # No hub database here: the built-in scopes of the role stand in.
-    scopes_ = mod.server_token_scopes(types.SimpleNamespace(db=None))
-    assert set(scopes_) == {
-        "users:activity!user", "access:servers!server", f"{mod.NEBI_TOKEN_SCOPE}!user",
-    }
 
 
 def test_the_authenticator_serves_the_handlers_added_to_it():
