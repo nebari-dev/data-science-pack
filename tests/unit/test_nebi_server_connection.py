@@ -98,21 +98,121 @@ def test_both_client_binaries_are_copied_into_the_pod():
     assert {"name": "nebi-bin", "mountPath": "/opt/nebi/bin"} in c.KubeSpawner.volume_mounts
 
 
+SEED = "s" * 40
+
+
 def test_secrets_key_is_stable_per_user_and_differs_between_users(monkeypatch):
     mod = _load(SERVER)
-    monkeypatch.setenv("JUPYTERHUB_CRYPT_KEY", "hub-secret")
+    monkeypatch.setenv("NEBI_SECRETS_SEED", SEED)
     alice = mod._nebi_secrets_key("alice")
     assert alice == mod._nebi_secrets_key("alice")
     assert alice != mod._nebi_secrets_key("bob")
     # Nebi refuses a key shorter than 32 characters.
     assert len(alice) >= 32
-    monkeypatch.setenv("JUPYTERHUB_CRYPT_KEY", "another-secret")
-    assert alice != mod._nebi_secrets_key("alice")
 
 
-def test_no_secrets_key_without_a_hub_secret(monkeypatch):
+def test_secrets_key_does_not_follow_the_hubs_own_keys(monkeypatch):
+    """The chart generates the hub's keys when it is rendered: under Argo CD
+    they change at a sync, and Nebi refuses what it stored under another key."""
     mod = _load(SERVER)
-    monkeypatch.delenv("JUPYTERHUB_CRYPT_KEY", raising=False)
+    monkeypatch.setenv("NEBI_SECRETS_SEED", SEED)
+    monkeypatch.setenv("JUPYTERHUB_CRYPT_KEY", "one")
+    alice = mod._nebi_secrets_key("alice")
+    monkeypatch.setenv("JUPYTERHUB_CRYPT_KEY", "two")
+    mod._nebi_seed = ""
+    assert mod._nebi_secrets_key("alice") == alice
+
+
+class _FakeKubernetes:
+    """The two calls the seed makes: read the Secret, create it."""
+
+    def __init__(self, existing=None, get_status=None, post_status=201):
+        self.secret = existing
+        self.get_status = get_status
+        self.post_status = post_status
+        self.calls = []
+
+    def __call__(self, method, path, body=None):
+        self.calls.append((method, path))
+        if method == "GET":
+            if self.get_status:
+                return self.get_status, None
+            return (200, self.secret) if self.secret else (404, None)
+        if self.post_status == 201:
+            seed = body["stringData"]["seed"]
+            self.secret = {"data": {"seed": base64.b64encode(seed.encode()).decode()}}
+            self.created = body
+        elif self.post_status == 409:
+            # Another hub created it between the read and the create.
+            self.secret = {"data": {"seed": base64.b64encode(SEED.encode()).decode()}}
+        return self.post_status, None
+
+
+def _with_kubernetes(mod, monkeypatch, tmp_path, api):
+    monkeypatch.delenv("NEBI_SECRETS_SEED", raising=False)
+    (tmp_path / "namespace").write_text("data-science\n")
+    mod._K8S_SA_DIR = str(tmp_path)
+    mod._k8s_api = api
+    return api
+
+
+def test_seed_is_created_once_and_read_afterwards(monkeypatch, tmp_path):
+    mod = _load(SERVER)
+    api = _with_kubernetes(mod, monkeypatch, tmp_path, _FakeKubernetes())
+
+    alice = mod._nebi_secrets_key("alice")
+
+    assert [method for method, _ in api.calls] == ["GET", "POST"]
+    assert api.calls[0][1] == "/api/v1/namespaces/data-science/secrets/nebi-secrets-seed"
+    # Argo CD and Helm take a resource with this label for theirs.
+    assert "app.kubernetes.io/instance" not in api.created["metadata"]["labels"]
+    # Later spawns ask nobody.
+    assert mod._nebi_secrets_key("alice") == alice
+    assert len(api.calls) == 2
+
+    # A hub that starts later (a restart, a sync) reads the same seed.
+    mod._nebi_seed = ""
+    assert mod._nebi_secrets_key("alice") == alice
+    assert [method for method, _ in api.calls] == ["GET", "POST", "GET"]
+
+
+def test_seed_another_hub_created_meanwhile_is_read(monkeypatch, tmp_path):
+    mod = _load(SERVER)
+    api = _with_kubernetes(mod, monkeypatch, tmp_path, _FakeKubernetes(post_status=409))
+
+    assert mod._nebi_secrets_seed() == SEED
+    assert [method for method, _ in api.calls] == ["GET", "POST", "GET"]
+
+
+@pytest.mark.parametrize(
+    "api",
+    [
+        _FakeKubernetes(get_status=403),                       # no RBAC
+        _FakeKubernetes(post_status=403),                      # may read, not create
+        _FakeKubernetes(existing={"data": {"seed": ""}}),      # somebody emptied it
+        _FakeKubernetes(existing={"data": {}}),
+    ],
+)
+def test_no_key_and_nothing_overwritten_when_the_seed_cannot_be_had(monkeypatch, tmp_path, api):
+    mod = _load(SERVER)
+    _with_kubernetes(mod, monkeypatch, tmp_path, api)
+
+    assert mod._nebi_secrets_key("alice") == ""
+    # An existing Secret is never written, whatever it holds.
+    if api.secret is not None:
+        assert [method for method, _ in api.calls] == ["GET"]
+
+
+def test_no_key_outside_kubernetes(monkeypatch, tmp_path):
+    mod = _load(SERVER)
+    monkeypatch.delenv("NEBI_SECRETS_SEED", raising=False)
+    mod._K8S_SA_DIR = str(tmp_path / "missing")
+    assert mod._nebi_secrets_key("alice") == ""
+
+
+def test_short_seed_from_the_environment_is_refused(monkeypatch):
+    mod = _load(SERVER)
+    monkeypatch.setenv("NEBI_SECRETS_SEED", "too-short")
     assert mod._nebi_secrets_key("alice") == ""
 
 
@@ -134,7 +234,7 @@ class _Spawner:
 
 def test_app_imports_its_project_from_the_server_as_the_user(monkeypatch):
     mod = _load(SERVER)
-    monkeypatch.setenv("JUPYTERHUB_CRYPT_KEY", "hub-secret")
+    monkeypatch.setenv("NEBI_SECRETS_SEED", SEED)
     spawner = _Spawner("sales-dashboard")
 
     mod._nebi_pre_spawn_hook(spawner)
@@ -163,7 +263,7 @@ def test_app_imports_its_project_from_the_server_as_the_user(monkeypatch):
 
 def test_jupyterlab_gets_the_users_key_and_no_import(monkeypatch):
     mod = _load(SERVER)
-    monkeypatch.setenv("JUPYTERHUB_CRYPT_KEY", "hub-secret")
+    monkeypatch.setenv("NEBI_SECRETS_SEED", SEED)
     spawner = _Spawner("")
 
     mod._nebi_pre_spawn_hook(spawner)

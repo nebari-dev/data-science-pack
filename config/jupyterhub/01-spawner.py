@@ -757,29 +757,121 @@ def get_nebi_access_token(refresh_token, access_token, keycloak_url, nebi_cid, h
 # ---------------------------------------------------------------------------
 
 
+# The Secret the hub keeps the seed of every user's Nebi key in, and where a
+# pod finds the Kubernetes API's credentials.
+_NEBI_SEED_SECRET = "nebi-secrets-seed"
+_K8S_SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+_nebi_seed = ""
+
+
+def _k8s_api(method, path, body=None):
+    """Call the Kubernetes API as the hub's service account: (status, JSON body)."""
+    import ssl
+    from urllib.error import HTTPError
+
+    host = os.environ["KUBERNETES_SERVICE_HOST"]
+    if ":" in host:
+        host = f"[{host}]"
+    port = os.environ.get("KUBERNETES_SERVICE_PORT", "443")
+    token = Path(_K8S_SA_DIR, "token").read_text().strip()
+    request = Request(
+        f"https://{host}:{port}{path}",
+        data=json.dumps(body).encode() if body is not None else None,
+        method=method,
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    context = ssl.create_default_context(cafile=str(Path(_K8S_SA_DIR, "ca.crt")))
+    try:
+        with urlopen(request, timeout=10, context=context) as response:
+            return response.status, json.loads(response.read() or b"null")
+    except HTTPError as e:
+        return e.code, None
+
+
+def _read_or_create_nebi_seed():
+    """Read the seed from its Secret in the hub's namespace, creating it once.
+
+    A Secret that exists is never written: a seed that changed would lock
+    every user out of what their Nebi stored.
+    """
+    import base64
+    import secrets
+
+    namespace = Path(_K8S_SA_DIR, "namespace").read_text().strip()
+    collection = f"/api/v1/namespaces/{namespace}/secrets"
+    # Twice: when two hubs start together one creates it and the other reads it.
+    for _ in range(2):
+        status, found = _k8s_api("GET", f"{collection}/{_NEBI_SEED_SECRET}")
+        if status == 200:
+            seed = base64.b64decode((found.get("data") or {}).get("seed", "")).decode()
+            if len(seed) < 32:
+                raise RuntimeError(f"Secret {namespace}/{_NEBI_SEED_SECRET} holds no seed of 32 characters or more")
+            return seed
+        if status != 404:
+            raise RuntimeError(f"reading Secret {namespace}/{_NEBI_SEED_SECRET}: HTTP {status}")
+        seed = secrets.token_hex(32)
+        status, _created = _k8s_api("POST", collection, {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "type": "Opaque",
+            "metadata": {
+                "name": _NEBI_SEED_SECRET,
+                # No app.kubernetes.io/instance label: Argo CD and Helm must
+                # not take this for theirs and prune or replace it.
+                "labels": {"app.kubernetes.io/created-by": "jupyterhub"},
+                "annotations": {
+                    "nebari.dev/description": "Seed of the keys users' Nebi encrypt stored "
+                    "credentials with. Deleting or changing it locks every user out of them.",
+                },
+            },
+            "stringData": {"seed": seed},
+        })
+        if status == 201:
+            log.info("nebi: created Secret %s/%s", namespace, _NEBI_SEED_SECRET)
+            return seed
+        if status != 409:
+            raise RuntimeError(f"creating Secret {namespace}/{_NEBI_SEED_SECRET}: HTTP {status}")
+    raise RuntimeError(f"Secret {namespace}/{_NEBI_SEED_SECRET} could be neither read nor created")
+
+
+def _nebi_secrets_seed():
+    """The secret every user's Nebi key is derived from, or "" when there is none.
+
+    NEBI_SECRETS_SEED in the hub's environment when a deployer manages it,
+    else a Secret the hub creates once in its own namespace. Not one of the
+    hub's own keys: the chart generates those when it is rendered, so under
+    Argo CD they change at a sync, and Nebi refuses what it stored under
+    another key.
+    """
+    global _nebi_seed
+    if not _nebi_seed:
+        seed = os.environ.get("NEBI_SECRETS_SEED", "")
+        if seed and len(seed) < 32:
+            log.error("nebi: NEBI_SECRETS_SEED is shorter than 32 characters, not used")
+            return ""
+        try:
+            _nebi_seed = seed or _read_or_create_nebi_seed()
+        except Exception:
+            log.exception("nebi: no seed for users' Nebi keys")
+            return ""
+    return _nebi_seed
+
+
 def _nebi_secrets_key(username):
     """The key a user's Nebi encrypts its stored credentials with, or "".
 
     A pod has no keyring, so Nebi keeps the server token and registry
     credentials in a file in the user's home, encrypted with NEBI_SECRETS_KEY.
-    The key must be the same at every spawn or what was stored is lost, so it
-    is derived from a secret the hub keeps (its auth_state key, else its
-    cookie secret) and the user's name. It protects the file at rest; inside
-    the pod the user can read both, as they can any credential of their own.
+    The key must be the same at every spawn: Nebi refuses a file written
+    with another key. So it is derived from a seed that never changes
+    (_nebi_secrets_seed) and the user's name. It protects the file at rest;
+    inside the pod the user can read both, as they can any credential of
+    their own.
     """
     import hashlib
     import hmac
-    seed = ""
-    try:
-        from z2jh import get_secret_value
-        for key in ("hub.config.CryptKeeper.keys", "hub.config.JupyterHub.cookie_secret"):
-            value = get_secret_value(key, None)
-            if value:
-                seed = str(value)
-                break
-    except Exception:
-        log.debug("nebi: z2jh secrets are not readable here", exc_info=True)
-    seed = seed or os.environ.get("JUPYTERHUB_CRYPT_KEY", "")
+
+    seed = _nebi_secrets_seed()
     if not seed:
         return ""
     return hmac.new(seed.encode(), f"nebi-secrets:{username}".encode(), hashlib.sha256).hexdigest()
@@ -798,7 +890,7 @@ def _nebi_pre_spawn_hook(spawner):
             spawner.environment = {**spawner.environment, "NEBI_SECRETS_KEY": secrets_key}
         else:
             log.warning(
-                "nebi: no hub secret to derive NEBI_SECRETS_KEY from; Nebi for %s cannot "
+                "nebi: no seed to derive NEBI_SECRETS_KEY from; Nebi for %s cannot "
                 "store its server connection or registry credentials", spawner.user.name,
             )
 

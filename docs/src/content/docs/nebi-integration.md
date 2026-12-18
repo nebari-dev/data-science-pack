@@ -137,9 +137,27 @@ A user who signed in before the hub's client had the audience scope holds a toke
 it. Their next token refresh (at most a few minutes later) carries it; until then the hub
 hands out no token and their Nebi is not connected.
 
-Nebi keeps the token in a file in the user's home, encrypted with a key the hub derives
-for that user and passes as `NEBI_SECRETS_KEY`. Inside the pod the user can read both, as
-they can any credential of their own.
+Nebi keeps the token and the user's registry passwords in a file in the user's home,
+encrypted with a key the hub derives for that user and passes as `NEBI_SECRETS_KEY`. Inside
+the pod the user can read both, as they can any credential of their own.
+
+The key has to be the same at every spawn: Nebi refuses a file that was written with
+another key. The hub derives it from a seed and the user's name. The seed is the `seed` key
+of the Secret `nebi-secrets-seed` in the hub's namespace, which the hub creates at the
+first spawn and never writes again. It is not part of the Helm release, so a sync, an
+upgrade or an uninstall leaves it alone. Back it up with the users' home volumes: without
+it, each user has to delete `~/.local/share/nebi/registry-secrets.json` and enter their
+registry passwords again. To manage the seed yourself, set `NEBI_SECRETS_SEED` (32
+characters or more) in the hub's environment, for example with `jupyterhub.hub.extraEnv`
+from a Secret of your own.
+
+The seed is deliberately not one of the hub's own keys. The JupyterHub chart generates
+`cookie_secret` and the `CryptKeeper` key when it is rendered, so under Argo CD they change
+whenever the chart is rendered again, and every change signs all users out and makes the
+tokens the hub stored for them unreadable until they sign in again. Until a user does,
+their pod gets no Nebi server token. Keep those keys stable: set them in the values, or
+tell Argo CD to leave them as first created (`ignoreDifferences` on the `hub` Secret's
+`hub.config.*` keys with the `RespectIgnoreDifferences=true` sync option).
 
 Four inputs must all resolve for the hub to refresh a token:
 
