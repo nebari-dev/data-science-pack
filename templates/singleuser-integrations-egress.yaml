@@ -1,0 +1,56 @@
+{{- /*
+Opt-in egress from singleuser pods to companion packs (dask-gateway-pack,
+mlflow-pack, rayserve-pack) in other namespaces.
+
+The subchart's singleuser policy sets `egressAllowRules.privateIPs: false`,
+so on a cluster that enforces NetworkPolicy a notebook cannot reach any
+in-cluster Service unless a rule allows it. Each enabled entry renders one
+NetworkPolicy selecting the destination by namespace (and optional pod
+labels), never by IP range, so the rule also holds on Cilium, where an
+ipBlock does not match pod IPs.
+
+Additive: Kubernetes unions egress rules across policies that select the
+same pod, so these never remove access the subchart's policy grants.
+*/}}
+{{- $np := .Values.singleuser.networkPolicy }}
+{{- range $key := list "dask" "mlflow" "ray" }}
+{{- $cfg := index $np $key | default dict }}
+{{- if $cfg.enabled }}
+{{- if not $cfg.namespace }}
+{{- fail (printf "singleuser.networkPolicy.%s.namespace must be set when singleuser.networkPolicy.%s.enabled is true" $key $key) }}
+{{- end }}
+{{- if not $cfg.ports }}
+{{- fail (printf "singleuser.networkPolicy.%s.ports must list at least one pod port when singleuser.networkPolicy.%s.enabled is true" $key $key) }}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "nebari-data-science-pack.name" $ }}-singleuser-{{ $key }}-egress
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "nebari-data-science-pack.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: jupyterhub
+      component: singleuser-server
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $cfg.namespace | quote }}
+          {{- with $cfg.podSelector }}
+          podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
+      ports:
+        {{- range $cfg.ports }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+{{- end }}
+{{- end }}

@@ -160,6 +160,92 @@ singleuser:
     gatewayName: nebari-gateway
     gatewayPort: 10443
 
+    # Opt-in egress from user pods to companion packs in other namespaces.
+    # The subchart sets `egressAllowRules.privateIPs: false`, so on a cluster
+    # that enforces NetworkPolicy a notebook cannot reach in-cluster Services
+    # unless a rule allows it. Each block below, when enabled, renders one
+    # extra NetworkPolicy that selects the destination by namespace (and,
+    # optionally, pod labels) rather than by IP range, so it also works on
+    # CNIs such as Cilium where an ipBlock cannot match pod IPs.
+    #
+    # `ports` are the destination **pod** ports, not Service ports:
+    # NetworkPolicy is evaluated after the ClusterIP has been translated.
+    # `podSelector: {}` means every pod in the namespace.
+    #
+    # A NetworkPolicy applies to running pods as soon as it syncs. The env
+    # vars that point notebooks at these services (set under
+    # jupyterhub.singleuser.extraEnv) only reach servers started afterwards.
+    dask:
+      # dask-gateway-pack: the scheduler proxy (Traefik TCP entrypoint) the
+      # client's `proxy_address` connects to.
+      enabled: false
+      namespace: dask-gateway
+      podSelector: {}
+      ports: [8786]
+      # Also admit the gateway's JupyterHub authenticator to the hub API
+      # (hub port 8081). The hub's own policy only admits labelled pods from
+      # this namespace. Renders a hub ingress NetworkPolicy scoped to
+      # `dask.namespace` and `dask.hubIngressPodSelector`.
+      allowHubIngress: true
+      hubIngressPodSelector: {}
+    mlflow:
+      # mlflow-pack: the tracking server. Pod port 5000 behind Service port 80.
+      enabled: false
+      namespace: mlflow
+      podSelector: {}
+      ports: [5000]
+    ray:
+      # rayserve-pack: Ray client (10001), dashboard / job API (8265) and
+      # Serve HTTP (8000). Add 6379 if notebooks talk to the GCS directly.
+      enabled: false
+      namespace: rayserve
+      podSelector: {}
+      ports: [10001, 8265, 8000]
+
+# =============================================================================
+# Hub top-level chart options
+# =============================================================================
+# Not to be confused with `jupyterhub.hub`, the upstream passthrough. These
+# render extra NetworkPolicies for the hub pod that are unioned with the
+# subchart's `hub` policy. All are off by default.
+hub:
+  networkPolicy:
+    # Pods in other namespaces allowed to reach the hub API port (8081),
+    # e.g. Prometheus scraping `/hub/metrics` from a monitoring namespace.
+    # The subchart's policy admits only same-namespace pods labelled
+    # `hub.jupyter.org/network-access-hub=true`. Each entry renders as one
+    # `from` peer:
+    #   - namespace: monitoring
+    #     podSelector:
+    #       app.kubernetes.io/name: prometheus
+    # (The dask-gateway case has its own toggle under
+    # singleuser.networkPolicy.dask.)
+    ingressFrom: []
+
+    # Selector-based egress from the hub to Keycloak and to the Nebari
+    # gateway. The subchart allows hub egress to in-cluster destinations
+    # only through ipBlock rules (`egressAllowRules.privateIPs`), which works
+    # where the CNI matches pod IPs against ipBlocks (kube-router, Calico,
+    # the AWS VPC CNI) but not on Cilium, where an ipBlock never matches a
+    # pod IP. On such a cluster the hub's OIDC calls to Keycloak are expected
+    # to be dropped, which breaks login. These rules are additive and change
+    # nothing on clusters where the ipBlock rules already allow the traffic.
+    #
+    # allowEgressToKeycloak: the in-cluster Keycloak pods, reached when the
+    #   hub talks to Keycloak's Service directly (`keycloak.backchannelURL`,
+    #   or `keycloak.serviceHost` when `keycloak.hostname` is empty).
+    #   `keycloakPorts` are pod ports.
+    allowEgressToKeycloak: false
+    keycloakNamespace: keycloak
+    keycloakPodSelector: {}
+    keycloakPorts: [8080]
+    # allowEgressToGateway: the Envoy Gateway pods, reached when the hub
+    #   calls an external hostname this cluster serves, e.g. the Keycloak
+    #   hostname for token, userinfo and admin-API lookups when no
+    #   backchannel URL is set. Uses gatewayNamespace, gatewayName and
+    #   gatewayPort from singleuser.networkPolicy.
+    allowEgressToGateway: false
+
 # =============================================================================
 # Singleuser Idle Culler
 # =============================================================================

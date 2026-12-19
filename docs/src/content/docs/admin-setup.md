@@ -159,6 +159,7 @@ Beyond the z2jh subchart's own objects:
 | NFS client installer | `nfs-client-installer.yaml` | DaemonSet installing `nfs-common`, opt-in |
 | Keycloak RBAC bootstrap Job | `keycloak-rbac-bootstrap-job.yaml` | post-install/upgrade hook; groups mapper + shared-mount role |
 | Two NetworkPolicies | `singleuser-gateway-egress.yaml`, `hub-nebi-networkpolicy.yaml` | Egress the subchart's policy does not cover |
+| Opt-in NetworkPolicies | `singleuser-integrations-egress.yaml`, `hub-extra-networkpolicy.yaml` | Off by default; see [Values reference](/values-reference/#egress-to-companion-packs) |
 
 ## The Keycloak bootstrap job
 
