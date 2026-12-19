@@ -14,7 +14,8 @@ Every derived value can still be overridden explicitly. Values under
 | `keycloak` | External Keycloak FQDN, realm name, in-cluster service host |
 | `subdomains` | Subdomain convention (`hub`, `nebi`) used to derive hostnames from `keycloak.hostname` |
 | `nebariapp` | Whether/how the `NebariApp` CRD is rendered — routing, auth, landing-page card. See [NebariApp Integration](/nebariapp-integration/) |
-| `singleuser` | Egress NetworkPolicy allowing user pods to reach the Nebari gateway |
+| `singleuser` | Egress NetworkPolicies for user pods: the Nebari gateway (on by default) and opt-in rules for dask-gateway, MLflow and Ray |
+| `hub` | Opt-in NetworkPolicies for the hub pod: ingress from other namespaces, selector-based egress to Keycloak and the gateway |
 | `singleuserCuller` | In-pod idle culling for kernels, terminals, and the server itself (separate from the hub-level `jupyterhub.cull`) |
 | `vscodeActivity` | Interaction-based idle culling for VS Code; `enabled: false` reverts to counting raw proxied traffic as activity |
 | `sharedStorage` | Per-group RWX directories and the transitional in-cluster NFS mode. See [Shared Storage](/shared-storage/) |

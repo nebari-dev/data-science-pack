@@ -44,6 +44,20 @@ jupyterhub:
                   kubernetes.io/metadata.name: mlflow
 ```
 
+Instead of writing the egress rule by hand, you can turn on the chart's switch, which renders
+the same rule as a separate NetworkPolicy:
+
+```yaml
+singleuser:
+  networkPolicy:
+    mlflow:
+      enabled: true
+      namespace: mlflow   # default
+      ports: [5000]       # default; the pod port
+```
+
+See [Egress to companion packs](/values-reference/#egress-to-companion-packs).
+
 Adjust `mlflow-pack` and `mlflow` to the release name and namespace MLflow was installed
 under. The MLflow service is named after its **release**, not `<release>-mlflow` — the
 community chart's fullname helper collapses when the release name contains the chart name.

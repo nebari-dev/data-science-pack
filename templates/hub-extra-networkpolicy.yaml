@@ -1,0 +1,143 @@
+{{- /*
+Opt-in NetworkPolicies for the hub pod, unioned with the subchart's `hub`
+policy. All are off by default.
+
+Ingress: the subchart admits the hub API port (8081) only from
+same-namespace pods labelled `hub.jupyter.org/network-access-hub=true`.
+These rules admit named pods in other namespaces: the dask-gateway
+authenticator (singleuser.networkPolicy.dask) and anything listed in
+hub.networkPolicy.ingressFrom (e.g. a Prometheus in a monitoring namespace).
+
+Egress: the subchart allows hub egress to in-cluster destinations only via
+ipBlock rules. Cilium never matches an ipBlock against a pod IP, so on
+Cilium the hub needs selector-based rules to reach Keycloak, either
+directly or through the Nebari gateway.
+*/}}
+{{- $hubNP := .Values.hub.networkPolicy | default dict }}
+{{- $suNP := .Values.singleuser.networkPolicy }}
+{{- $dask := $suNP.dask | default dict }}
+{{- if and $dask.enabled $dask.allowHubIngress }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "nebari-data-science-pack.name" . }}-hub-dask-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nebari-data-science-pack.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: jupyterhub
+      component: hub
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $dask.namespace | quote }}
+          {{- with $dask.hubIngressPodSelector }}
+          podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
+      ports:
+        - port: 8081
+          protocol: TCP
+{{- end }}
+{{- with $hubNP.ingressFrom }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "nebari-data-science-pack.name" $ }}-hub-extra-ingress
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "nebari-data-science-pack.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: jupyterhub
+      component: hub
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        {{- range $i, $peer := . }}
+        {{- if not $peer.namespace }}
+        {{- fail (printf "hub.networkPolicy.ingressFrom[%d].namespace must be set" $i) }}
+        {{- end }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $peer.namespace | quote }}
+          {{- with $peer.podSelector }}
+          podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
+        {{- end }}
+      ports:
+        - port: 8081
+          protocol: TCP
+{{- end }}
+{{- if $hubNP.allowEgressToKeycloak }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "nebari-data-science-pack.name" . }}-hub-keycloak-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nebari-data-science-pack.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: jupyterhub
+      component: hub
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $hubNP.keycloakNamespace | default "keycloak" | quote }}
+          {{- with $hubNP.keycloakPodSelector }}
+          podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
+      ports:
+        {{- range ($hubNP.keycloakPorts | default (list 8080)) }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+{{- end }}
+{{- if $hubNP.allowEgressToGateway }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "nebari-data-science-pack.name" . }}-hub-gateway-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "nebari-data-science-pack.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: jupyterhub
+      component: hub
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $suNP.gatewayNamespace | default "envoy-gateway-system" }}
+          podSelector:
+            matchLabels:
+              gateway.envoyproxy.io/owning-gateway-name: {{ $suNP.gatewayName | default "nebari-gateway" }}
+      ports:
+        - port: {{ $suNP.gatewayPort | default 10443 }}
+          protocol: TCP
+{{- end }}

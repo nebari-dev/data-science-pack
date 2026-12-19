@@ -102,6 +102,83 @@ proxy pod IP *before* the subchart's pod-level policy is evaluated — without i
 cannot reach `https://<hub>/services/japps` or the Nebi host. Kubernetes unions egress rules
 across policies selecting the same pod, so it is harmless where it is not needed.
 
+### Egress to companion packs
+
+Off by default. Each block, when enabled, renders one extra NetworkPolicy
+(`singleuser-integrations-egress.yaml`) letting user pods reach a companion pack in another
+namespace. Peers are selected by namespace, plus pod labels if you set `podSelector`, never
+by IP range, so the rule also works on Cilium, where an `ipBlock` cannot match a pod IP.
+
+| Field | Default | What it does |
+|---|---|---|
+| `singleuser.networkPolicy.dask.enabled` | `false` | Egress to the dask-gateway scheduler proxy. |
+| `singleuser.networkPolicy.dask.namespace` | `dask-gateway` | Where dask-gateway-pack runs. |
+| `singleuser.networkPolicy.dask.podSelector` | `{}` | Pod labels to narrow the peer; empty means every pod in the namespace. |
+| `singleuser.networkPolicy.dask.ports` | `[8786]` | Traefik's scheduler TCP entrypoint. |
+| `singleuser.networkPolicy.dask.allowHubIngress` | `true` | Also admit the gateway's JupyterHub authenticator to the hub API on 8081. Only applies when `dask.enabled` is true. |
+| `singleuser.networkPolicy.dask.hubIngressPodSelector` | `{}` | Pod labels for that hub ingress peer. |
+| `singleuser.networkPolicy.mlflow.enabled` | `false` | Egress to the MLflow tracking server. See [MLflow integration](/mlflow-integration/). |
+| `singleuser.networkPolicy.mlflow.namespace` | `mlflow` | Where mlflow-pack runs. |
+| `singleuser.networkPolicy.mlflow.podSelector` | `{}` | As above. |
+| `singleuser.networkPolicy.mlflow.ports` | `[5000]` | MLflow's pod port (its Service listens on 80). |
+| `singleuser.networkPolicy.ray.enabled` | `false` | Egress to the Ray cluster. |
+| `singleuser.networkPolicy.ray.namespace` | `rayserve` | Where rayserve-pack runs. |
+| `singleuser.networkPolicy.ray.podSelector` | `{}` | As above. |
+| `singleuser.networkPolicy.ray.ports` | `[10001, 8265, 8000]` | Ray client, dashboard and job API, Serve HTTP. Add `6379` if notebooks talk to the GCS directly. |
+
+`ports` are **pod** ports, not Service ports: NetworkPolicy is evaluated after the ClusterIP
+has been translated. A rule written against the Service port matches nothing.
+
+These toggles only open the network path. The notebook still needs to be told where the
+service is, for example `MLFLOW_TRACKING_URI` or `DASK_GATEWAY__PROXY_ADDRESS` under
+`jupyterhub.singleuser.extraEnv`, and those env vars reach only servers started after the
+change. The dask-gateway setup also needs the shared service token described in the
+dask-gateway-pack docs.
+
+## `hub` (chart-level)
+
+Not to be confused with `jupyterhub.hub`, which is the upstream passthrough. Everything here
+is off by default and renders extra NetworkPolicies (`hub-extra-networkpolicy.yaml`) that
+Kubernetes unions with the subchart's `hub` policy.
+
+| Field | Default | What it does |
+|---|---|---|
+| `hub.networkPolicy.ingressFrom` | `[]` | Pods in other namespaces allowed to reach the hub API port (8081). Each entry is `{namespace, podSelector}`; `namespace` is required. |
+| `hub.networkPolicy.allowEgressToKeycloak` | `false` | Selector-based egress from the hub to the in-cluster Keycloak pods. |
+| `hub.networkPolicy.keycloakNamespace` | `keycloak` | Where Keycloak runs. |
+| `hub.networkPolicy.keycloakPodSelector` | `{}` | Pod labels to narrow the peer. |
+| `hub.networkPolicy.keycloakPorts` | `[8080]` | Keycloak's pod ports. |
+| `hub.networkPolicy.allowEgressToGateway` | `false` | Selector-based egress from the hub to the Envoy Gateway pods, using `singleuser.networkPolicy.gatewayNamespace`, `gatewayName` and `gatewayPort`. |
+
+**Ingress.** The subchart admits the hub API port only from pods in the hub's own namespace
+labelled `hub.jupyter.org/network-access-hub=true`. Use `ingressFrom` for callers elsewhere,
+such as a Prometheus scraping `/hub/metrics` from a monitoring namespace:
+
+```yaml
+hub:
+  networkPolicy:
+    ingressFrom:
+      - namespace: monitoring
+        podSelector:
+          app.kubernetes.io/name: prometheus
+```
+
+The dask-gateway authenticator has its own switch, `singleuser.networkPolicy.dask.allowHubIngress`.
+
+**Egress to Keycloak.** The subchart allows the hub's in-cluster egress only through
+`ipBlock` rules covering the private ranges. That works on CNIs that match pod IPs against an
+`ipBlock` (kube-router on k3s, Calico, the AWS VPC CNI). Cilium does not, so on a Cilium
+cluster the hub's token and userinfo calls to Keycloak are expected to be dropped and login
+fails. Turn on the rule that matches how the hub reaches Keycloak:
+
+- `allowEgressToKeycloak` when it calls the Keycloak Service directly: `keycloak.backchannelURL`
+  is set, or `keycloak.hostname` is empty and `keycloak.serviceHost` is used.
+- `allowEgressToGateway` when it calls the external Keycloak hostname, which this cluster's
+  gateway serves. This is the default layout.
+
+Both are additive. On a cluster where the `ipBlock` rules already let the traffic through
+they change nothing.
+
 ## `singleuserCuller`
 
 In-pod idle culling, separate from the hub-level `jupyterhub.cull`. This one fires even when
@@ -300,6 +377,9 @@ jupyterhub:
 Entries under `egress` are rendered verbatim into the generated policy and unioned with the
 built-in rules. The port must be the **pod** port, not the Service port — NetworkPolicy is
 evaluated after kube-proxy has already translated the ClusterIP.
+
+For dask-gateway-pack, mlflow-pack and rayserve-pack the chart has switches that render these
+rules for you; see [Egress to companion packs](#egress-to-companion-packs).
 
 ## Inspecting
 
