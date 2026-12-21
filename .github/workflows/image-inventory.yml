@@ -1,0 +1,128 @@
+# Draft-PR inventory producer for data-science-pack (Phase 4 MVP, Package C).
+# Tracked by nebari-dev/nebari-infrastructure-core#852.
+# Writes inventory.json (schemaVersion "1.0") as a local run artifact named
+# `nebari-image-inventory` for nebari-dev/image-security to pull.
+name: Image Inventory (Draft MVP)
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Pinned to full commit SHAs (verified against the GitHub API on 2026-12-21).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Render Helm chart and extract image references
+        run: |
+          helm repo add jupyterhub https://hub.jupyter.org/helm-chart/
+          helm repo update
+          helm dependency build
+          helm template nebari-dsp . --set nebariapp.enabled=false > rendered.yaml
+
+          python3 - <<'PY'
+          import json
+          import re
+          from collections import defaultdict
+          from pathlib import Path
+
+          locations_by_ref = defaultdict(list)
+
+          def add(ref: str, kind: str, path: str, **extra) -> None:
+              ref = ref.strip().strip('"').strip("'")
+              if not ref or ref.startswith("${") or "{{" in ref or ref.lower() == "scratch":
+                  return
+              loc = {"kind": kind, "path": path, **extra}
+              if loc not in locations_by_ref[ref]:
+                  locations_by_ref[ref].append(loc)
+
+          # 1. Rendered Helm manifests (captures chart + jupyterhub subchart images).
+          kind_re = re.compile(r"^kind:\s*(\S+)")
+          name_re = re.compile(r"^\s{2}name:\s*(\S+)")
+          img_re = re.compile(r"^\s*-?\s*image:\s*['\"]?([^\s'\"#]+)['\"]?")
+
+          rendered = Path("rendered.yaml").read_text(encoding="utf-8", errors="replace")
+          for doc in rendered.split("\n---"):
+              k_m = kind_re.search(doc)
+              n_m = name_re.search(doc)
+              res = f"{k_m.group(1)}/{n_m.group(1)}" if (k_m and n_m) else "rendered.yaml"
+              for line in doc.splitlines():
+                  m = img_re.match(line)
+                  if m:
+                      add(m.group(1), "helm-template", res)
+
+          # 2. values.yaml (captures optional/disabled features & kubespawner profile images).
+          val_lines = Path("values.yaml").read_text(encoding="utf-8", errors="replace").splitlines()
+          val_img_re = re.compile(r"^\s*image:\s*['\"]?([A-Za-z0-9._/-]+:[A-Za-z0-9._@-]+)['\"]?\s*(?:#.*)?$")
+          repo_re = re.compile(r"^\s*(?:repository|name):\s*['\"]?([A-Za-z0-9._/-]+/[A-Za-z0-9._/-]+)['\"]?\s*(?:#.*)?$")
+          tag_re = re.compile(r"^\s*tag:\s*['\"]?([A-Za-z0-9._-]+)['\"]?\s*(?:#.*)?$")
+          for idx, line in enumerate(val_lines):
+              m = val_img_re.match(line)
+              if m:
+                  add(m.group(1), "helm-values", f"values.yaml:{idx + 1}")
+                  continue
+              rm = repo_re.match(line)
+              if rm:
+                  repo_val = rm.group(1)
+                  # Look ahead within a small window for the paired tag: line.
+                  for j in range(idx + 1, min(idx + 15, len(val_lines))):
+                      tm = tag_re.match(val_lines[j])
+                      if tm:
+                          add(f"{repo_val}:{tm.group(1)}", "helm-values", f"values.yaml:{idx + 1}")
+                          break
+                      if re.match(r"^\s*(?:repository|name):", val_lines[j]):
+                          break
+
+          # 3. images/Dockerfile base images (resolving default ARG values).
+          df_path = Path("images/Dockerfile")
+          if df_path.is_file():
+              args = {}
+              stages = set()
+              arg_re = re.compile(r"^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+              from_re = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?", re.I)
+              for lineno, line in enumerate(df_path.read_text(encoding="utf-8").splitlines(), 1):
+                  am = arg_re.match(line)
+                  if am:
+                      args[am.group(1)] = am.group(2).strip().strip('"').strip("'")
+                      continue
+                  fm = from_re.match(line)
+                  if fm:
+                      raw_ref, stage = fm.group(1), fm.group(2)
+                      # Expand ${VAR} and ${VAR:-default}
+                      def _sub(m_var):
+                          var, default = m_var.group(1), m_var.group(2)
+                          val = args.get(var, "")
+                          return val if val else (default or "")
+                      ref = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}", _sub, raw_ref)
+                      if ref and ref.lower() != "scratch" and ref.lower() not in stages:
+                          extra = {"stage": stage} if stage else {}
+                          add(ref, "dockerfile", f"images/Dockerfile:{lineno}", **extra)
+                      if stage:
+                          stages.add(stage.lower())
+
+          inventory = {
+              "schemaVersion": "1.0",
+              "images": [
+                  {"reference": ref, "locations": locs}
+                  for ref, locs in sorted(locations_by_ref.items())
+              ],
+          }
+          Path("inventory.json").write_text(json.dumps(inventory, indent=2) + "\n", encoding="utf-8")
+          print(f"Wrote inventory.json with {len(inventory['images'])} unique images")
+          print(Path("inventory.json").read_text(encoding="utf-8"))
+          PY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nebari-image-inventory
+          path: inventory.json
+          retention-days: 7
+          if-no-files-found: error
