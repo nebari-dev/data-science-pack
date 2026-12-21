@@ -26,7 +26,7 @@ jobs:
           helm repo add jupyterhub https://hub.jupyter.org/helm-chart/
           helm repo update
           helm dependency build
-          helm template nebari-dsp . > rendered.yaml
+          helm template nebari-dsp . --set nebariapp.enabled=false > rendered.yaml
 
           python3 - <<'PY'
           import json
