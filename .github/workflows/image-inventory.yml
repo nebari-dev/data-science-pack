@@ -23,6 +23,8 @@ jobs:
 
       - name: Render Helm chart and extract image references
         run: |
+          helm repo add jupyterhub https://hub.jupyter.org/helm-chart/
+          helm repo update
           helm dependency build
           helm template nebari-dsp . > rendered.yaml
 
